@@ -11,7 +11,24 @@ constexpr int CRAWL_HIGH_LIFT_TRAVEL_DEG=60;
 static_assert(CRAWL_LIFT_BASE_DEG+CRAWL_HIGH_LIFT_TRAVEL_DEG<=LEG_LIFT_MAX_DEG,
               "Raised crawl lift must stay within the lift range");
 
+struct CrawlPattern {
+  const char* name;
+  float offsets[4];
+  float swing;
+};
+
+// CyberCrawlerMPY phase table in its original FR, BR, BL, FL order.
+constexpr CrawlPattern CRAWL_PATTERNS[]={
+  {"single",{0.0f,0.25f,0.5f,0.75f},0.25f},
+  {"walk",  {0.0f,0.25f,0.5f,0.75f},0.25f},
+  {"ripple",{0.0f,0.75f,0.5f,0.25f},0.25f},
+  {"trot",  {0.0f,0.5f, 0.0f,0.5f },0.50f},
+};
+
 struct CrawlGait {
+  explicit CrawlGait(const CrawlPattern& selected=CRAWL_PATTERNS[0]) : pattern(&selected) {}
+
+  const CrawlPattern* pattern;
   float phase=0.0f;
   float forward=0.0f,turn=0.0f;
   bool reverseSwing=false;
@@ -25,13 +42,11 @@ struct CrawlGait {
     return copysignf(magnitude,axis);
   }
 
-  // CyberCrawlerMPY's default single-leg gait and locomotion mixer, with zero IMU correction.
-  // TRAX lifts before yawing during swing to leave room for the wheels to clear the floor.
+  // CyberCrawlerMPY's stance and swing trajectories, with TRAX joint trims.
   // https://github.com/Teraen/CyberCrawlerMPY/tree/main/CyberCrawler
   void pose(uint32_t elapsedMs,int throttle,int steer,int (&angles)[8],int straightTrim=0) {
     constexpr float cycleSeconds=0.8f;
-    constexpr float stanceFraction=0.75f;
-    constexpr float swingLiftLead=0.175f;
+    const float stanceFraction=1.0f-pattern->swing;
     constexpr float yawHalfTravel=50.0f;
     constexpr float pi=3.14159265f;
     const float dt=float(elapsedMs)/1000.0f;
@@ -40,30 +55,31 @@ struct CrawlGait {
     phase+=(dt/cycleSeconds)*sqrtf(forward*forward+turn*turn);
     const bool reversingSwing=turn<-0.01f;
     // Keep the front-right leg's phase continuous when its offset changes.
-    if (reversingSwing!=reverseSwing) phase+=reversingSwing?-0.75f:0.75f;
+    if (reversingSwing!=reverseSwing) {
+      const float shift=pattern->offsets[0]-pattern->offsets[3];
+      phase+=reversingSwing?shift:-shift;
+    }
     reverseSwing=reversingSwing;
     phase-=floorf(phase);
 
     // TRAX channels: BL, FL, FR, BR. The upstream gait orders them FR, BR, BL, FL.
-    constexpr float offsets[4]={0.50f,0.75f,0.00f,0.25f};
     constexpr int yawCenter[4]={LEG_CENTER_DEG,LEG_CENTER_DEG+12,LEG_CENTER_DEG,LEG_CENTER_DEG};
     constexpr int liftDirection[4]={-1,1,-1,1};
     constexpr int liftTravel[4]={CRAWL_LIFT_TRAVEL_DEG,CRAWL_HIGH_LIFT_TRAVEL_DEG,
                                  CRAWL_LIFT_TRAVEL_DEG,CRAWL_HIGH_LIFT_TRAVEL_DEG};
     for (int leg=0;leg<4;leg++) {
-      float legPhase=phase+(reverseSwing?0.75f-offsets[leg]:offsets[leg]);
+      const int upstreamIndex=(leg+2)%4;
+      float legPhase=phase+pattern->offsets[reverseSwing?3-upstreamIndex:upstreamIndex];
       if (legPhase>=1.0f) legPhase-=1.0f;
       const bool swinging=legPhase>=stanceFraction;
-      const float step=swinging?(legPhase-stanceFraction)/(1.0f-stanceFraction):
+      const float step=swinging?(legPhase-stanceFraction)/pattern->swing:
                                 legPhase/stanceFraction;
       const bool left=leg<2;
       float stride=constrain(forward+(left?-turn:turn),-1.0f,1.0f);
       if(throttle!=0&&steer==0&&straightTrim!=0&&left==(straightTrim>0)){
         stride*=1.0f-fabsf(float(straightTrim))/100.0f;
       }
-      const float yawStep=swinging?
-        constrain((step-swingLiftLead)/(1.0f-2.0f*swingLiftLead),0.0f,1.0f):sqrtf(step);
-      const float trajectory=yawHalfTravel*cosf(pi*yawStep)*(swinging?-1.0f:1.0f);
+      const float trajectory=yawHalfTravel*cosf(pi*sqrtf(step))*(swinging?-1.0f:1.0f);
       const float liftOffset=swinging?liftTravel[leg]*sinf(pi*step):0.0f;
       const int yaw=yawCenter[leg]+int(roundf(trajectory*stride*(left?-1.0f:1.0f)));
       const int lift=LEG_CENTER_DEG+int(roundf((CRAWL_LIFT_BASE_DEG+liftOffset-LEG_CENTER_DEG)*liftDirection[leg]));

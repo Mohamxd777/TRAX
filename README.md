@@ -19,6 +19,8 @@ python outputs/tests/test_safety.py
 python outputs/tests/test_network.py
 ```
 
-The crawl gait and Car steering reference [CyberCrawlerMPY](https://github.com/Teraen/CyberCrawlerMPY), including the front/rear steering geometry in its [vehicle mode](https://github.com/Teraen/CyberCrawlerMPY/blob/main/CyberCrawler/modes/vehicle.py). TRAX applies the geometry around its calibrated Car pose and uses the saved forward and reverse pulse for each wheel.
+In Crawl mode, select a gait before arming. Single and Walk use the same one-leg sequence in the [original CyberCrawler firmware](https://github.com/Teraen/CyberCrawlerMPY). Ripple uses a different one-leg sequence and Trot lifts diagonal pairs. TRAX uses the original stance and swing curves with its own joint and straight-line trims. The gait calculation runs without IMU leveling.
+
+Car uses the front/rear steering geometry from the upstream [vehicle mode](https://github.com/Teraen/CyberCrawlerMPY/blob/main/CyberCrawler/modes/vehicle.py). TRAX applies the geometry around its calibrated Car pose and uses the saved forward and reverse pulse for each wheel.
 
 The upstream project’s [AGPL-3.0 license](LICENSES/CyberCrawlerMPY-AGPL-3.0.txt) is included for reference.

@@ -119,9 +119,9 @@ bool writeCrawlPose(uint32_t elapsed) {
   }
   return true;
 }
-bool startCrawl() {
+bool startCrawl(const CrawlPattern& pattern) {
   if (!prepareLegPose()) return false;
-  crawlGait=CrawlGait{};
+  crawlGait=CrawlGait{pattern};
   crawlPoseAt=millis();
   return writeCrawlPose(0);
 }
@@ -401,13 +401,14 @@ void reply() {
   wifi_ps_type_t ps=WIFI_PS_NONE;
   bool psKnown=esp_wifi_get_ps(&ps)==ESP_OK;
   const esp_reset_reason_t resetReason=esp_reset_reason();
-  json="{\"version\":67,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
+  json="{\"version\":68,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
     ",\"httpListening\":"+String(server.listening()?"true":"false")+
     ",\"uptimeMs\":"+String(millis())+",\"rssi\":"+String(WiFi.RSSI())+
     ",\"resetReason\":"+String(int(resetReason))+
     ",\"brownoutReset\":"+String(resetReason==ESP_RST_BROWNOUT?"true":"false")+
     ",\"armed\":"+String(armed?"true":"false")+
     ",\"mode\":\""+String(armed?(crawlArmed?"crawl":carArmed?"car":"wheels"):"none")+"\""+
+    ",\"crawlGait\":\""+String(crawlArmed?crawlGait.pattern->name:"")+"\""+
     ",\"carReady\":"+String(carDriveReady()?"true":"false")+
     ",\"carTestedPulses\":"+String(carTestedPulses?"true":"false")+
     ",\"carCenteredJoints\":"+String(carArmed?carCenterChannel:0)+
@@ -437,6 +438,15 @@ void setupRoutes() {
     const bool crawl=mode=="crawl",car=mode=="car";
     if (mode.length() && !crawl && !car && mode!="wheels") {error(400,"Invalid control mode");return;}
     if ((crawl || car) && server.arg("ready")!="yes") {error(400,"Secure the horns and clear space before arming the legs");return;}
+    const CrawlPattern* pattern=&CRAWL_PATTERNS[0];
+    if (crawl && server.hasArg("gait")) {
+      const String gait=server.arg("gait");
+      pattern=nullptr;
+      for (const auto& entry:CRAWL_PATTERNS) {
+        if (gait==entry.name) {pattern=&entry;break;}
+      }
+      if (!pattern) {error(400,"Invalid crawl gait");return;}
+    }
     int result=0;
     { MotorLock lock;
     if (!crawl && !car && !wheelsCalibrated) result=423;
@@ -448,7 +458,7 @@ void setupRoutes() {
     crawlArmed=crawl;
     carArmed=car;
     carTestedPulses=car&&server.arg("testPulses")!="no";
-    if (!(crawl?startCrawl():car?startCar():applyDrive(0))) result=503;
+    if (!(crawl?startCrawl(*pattern):car?startCar():applyDrive(0))) result=503;
     } }
     if (result==423) {error(result,"Wheel calibration required");return;}
     if (result) {error(result,"Already armed or PCA unavailable");return;} reply();
@@ -530,7 +540,7 @@ void networkTick() {
   }
 }
 void setup() {
-  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v67");
+  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v68");
   motorMutex=xSemaphoreCreateRecursiveMutex();
   if (!motorMutex) {Serial.println("Fatal: safety mutex allocation failed");while(true)delay(1000);}
   Wire.begin(13,14,100000);Wire.setTimeOut(10);probeBus();

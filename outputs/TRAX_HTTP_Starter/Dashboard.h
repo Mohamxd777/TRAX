@@ -41,6 +41,8 @@ details{margin-top:10px;color:var(--muted)}summary{cursor:pointer}
 <section aria-label="Drive setup">
 <div class="mode-row"><label for="mode">Drive mode</label>
 <select id="mode"><option value="crawl" selected>Crawl</option><option value="car">Car</option><option value="wheels">Wheels only</option></select></div>
+<div id="crawlGaitRow" class="mode-row"><label for="crawlGait">Crawl gait</label>
+<select id="crawlGait"><option value="single" selected>Single</option><option value="walk">Walk</option><option value="ripple">Ripple</option><option value="trot">Trot</option></select></div>
 <p id="notice">Checking connection…</p>
 <p id="crawlCheck"><label class="confirm"><input id="crawlReady" type="checkbox"><span id="clearanceText">Leg horns are secured and TRAX is clear to move.</span></label></p>
 <button id="arm" class="wide" disabled>ARM CRAWL</button>
@@ -81,6 +83,8 @@ function updateControls(){
   $('carHeightHigh').disabled=$('carHeightLow').disabled=!canSetHeight;
   $('carSteering').disabled=$('carSteeringCenter').disabled=!car||!canDrive;
   $('mode').disabled=!!remoteArmed||armPending;
+  $('crawlGaitRow').hidden=mode!=='crawl';
+  $('crawlGait').disabled=$('mode').disabled;
   $('crawlCheck').hidden=!legs;
   $('clearanceText').textContent=car?'All wheels are raised, the leg horns are secured, and TRAX is clear to move.':
     'Leg horns are secured and TRAX is clear to move.';
@@ -108,7 +112,8 @@ function updateControls(){
 function render(r){
   failures=0;online=true;status=r;$('message').textContent='';
   armed=!!(r.armed&&lease&&r.lease===lease);
-  $('connection').textContent=r.armed?'Armed · '+r.mode+(r.carTestedPulses?' · tested pulses':''):'Connected · disarmed';
+  const gait=r.mode==='crawl'&&r.crawlGait?' · '+r.crawlGait:'';
+  $('connection').textContent=r.armed?'Armed · '+r.mode+gait+(r.carTestedPulses?' · tested pulses':''):'Connected · disarmed';
   $('ip').textContent='IP '+r.ip;$('pca').textContent='PCA9685 '+(r.pca?'ready':'missing');
   $('mpu').textContent='MPU6050 '+(r.mpu?'responding':'missing');
   if(!armed){held=null;lease='';$('carSteering').value=0;showCarSteering()}
@@ -184,6 +189,7 @@ $('arm').onclick=async()=>{
   armPending=true;updateControls();
   try{
     const command={mode,ready:$('crawlReady').checked?'yes':''};
+    if(mode==='crawl')command.gait=$('crawlGait').value;
     const r=await request('/api/arm',command,1000);
     if(myEpoch!==epoch){request('/api/stop',{},1000).catch(()=>{});return}
     lease=r.lease;seq=0;render(r);

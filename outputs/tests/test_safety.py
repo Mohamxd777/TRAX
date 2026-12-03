@@ -169,14 +169,36 @@ int main(){
      };
      const int initialYaw=sample(0.0f);
      assert(angles[leg+4]==stanceAngles[leg]);
-     assert(sample(0.15f)==initialYaw);
+     assert(sample(0.15f)!=initialYaw);
      assert(abs(angles[leg+4]-stanceAngles[leg])>=20);
-     const int midYaw=sample(0.5f);
-     assert(midYaw==stanceYaw[leg]&&abs(angles[leg+4]-stanceAngles[leg])==((leg==1||leg==3)?60:45));
-     const int finalYaw=sample(0.85f);
-     assert(abs(angles[leg+4]-stanceAngles[leg])>=20);
-     assert(sample(0.99f)==finalYaw&&abs(angles[leg+4]-stanceAngles[leg])<=2);
+     const int midYaw=sample(0.25f);
+     assert(midYaw==stanceYaw[leg]);
+     sample(0.5f);
+     assert(abs(angles[leg+4]-stanceAngles[leg])==((leg==1||leg==3)?60:45));
+     const int finalYaw=sample(1.0f);
+     assert(angles[leg+4]==stanceAngles[leg]);
      assert(initialYaw+finalYaw==2*midYaw&&abs(finalYaw-initialYaw)==100);
+   }
+ }
+ // Sample each quarter-cycle's midpoint. Bits correspond to BL, FL, FR, BR.
+ const int expectedSwing[4][2][4]={
+   {{2,1,8,4},{4,8,1,2}}, // Single
+   {{2,1,8,4},{4,8,1,2}}, // Walk follows Single in the reference code.
+   {{8,1,2,4},{1,8,4,2}}, // Ripple
+   {{10,10,5,5},{5,5,10,10}}, // Trot
+ };
+ for(int pattern=0;pattern<4;pattern++){
+   for(int reversed=0;reversed<2;reversed++){
+     CrawlGait gait{CRAWL_PATTERNS[pattern]};
+     gait.turn=reversed?-1.0f:0.0f;
+     gait.reverseSwing=reversed;
+     for(int quarter=0;quarter<4;quarter++){
+       gait.phase=0.125f+0.25f*quarter;
+       gait.pose(0,40,reversed?40:0,angles);
+       int swingMask=0;
+       for(int leg=0;leg<4;leg++)if(angles[leg+4]!=stanceAngles[leg])swingMask|=1<<leg;
+       assert(swingMask==expectedSwing[pattern][reversed][quarter]);
+     }
    }
  }
  for(int command:{40,-40}){
@@ -207,8 +229,16 @@ int main(){
  assert(fabsf(rightTurn.phase-leftTurn.phase-0.25f)<0.00001f);
  server.args={{"mode","crawl"}};pwm.channels.clear();pwm.ticks.clear();
  server.call("/api/arm");assert(server.code==400&&!armed&&pwm.channels.empty());
- server.args["ready"]="yes";server.call("/api/arm");
- assert(server.code==200&&armed&&crawlArmed&&pwm.channels.size()==8);
+ server.args["ready"]="yes";
+ server.args["gait"]="unknown";server.call("/api/arm");
+ assert(server.code==400&&!armed&&pwm.channels.empty());
+ for(const auto& pattern:CRAWL_PATTERNS){
+   server.args["gait"]=pattern.name;server.call("/api/arm");
+   assert(server.code==200&&armed&&crawlArmed&&crawlGait.pattern==&pattern);
+   server.call("/api/stop");
+ }
+ pwm.channels.clear();pwm.ticks.clear();server.args.erase("gait");server.call("/api/arm");
+ assert(server.code==200&&armed&&crawlArmed&&crawlGait.pattern==&CRAWL_PATTERNS[0]&&pwm.channels.size()==8);
  for (int i=0;i<8;i++){
    const int angle=i<4?stanceYaw[i]:stanceAngles[i-4];
    assert(pwm.channels[i]==i&&pwm.ticks[i]==(legAnglePulseUs(angle)*25+61)/122);

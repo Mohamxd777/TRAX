@@ -5,6 +5,8 @@ const script=page.match(/<script>([\s\S]*?)<\/script>/)[1];
 const els=new Map(),listeners={},intervals=[];
 function el(id){if(!els.has(id))els.set(id,{disabled:false,textContent:'',value:'20',dataset:{dir:id},setPointerCapture(){}});return els.get(id)}
 el('mode').value='crawl';el('crawlReady').checked=false;
+el('crawlGait').value='ripple';
+assert(page.includes('<option value="single" selected>Single</option>'));
 el('crawlForwardTrim').value='45';el('crawlBackwardTrim').value='6';
 assert(!page.includes('id="carTestPulses"'),'Car uses its saved pulses without a profile checkbox');
 const dirs=['f','b','l','r'].map(el),calls=[],timeouts=[];
@@ -15,7 +17,7 @@ const context={console,URLSearchParams,AbortController,setTimeout:(f,ms)=>{timeo
  setInterval:(fn)=>intervals.push(fn),fetch:async(path,opt)=>{calls.push({path,opt});if(fail)throw Error('offline');
    if(latency)await new Promise((resolve,reject)=>{const timer=setTimeout(resolve,latency);opt.signal.addEventListener('abort',()=>{clearTimeout(timer);const e=Error('aborted');e.name='AbortError';reject(e)},{once:true})});
    if(httpError&&path==='/api/drive')return {ok:false,status:httpError,json:async()=>({error:'lease expired'})};
-   if(path==='/api/arm')state={...state,armed:true,lease:'test-lease',mode:opt.body.get('mode'),carReady:false,carTestedPulses:opt.body.get('mode')==='car'};
+   if(path==='/api/arm')state={...state,armed:true,lease:'test-lease',mode:opt.body.get('mode'),crawlGait:opt.body.get('gait'),carReady:false,carTestedPulses:opt.body.get('mode')==='car'};
    if(path==='/api/stop')state={...state,armed:false,lease:'',mode:'none',carReady:false};
    if(path==='/api/drive'&&opt.body.has('height'))state={...state,carReady:false};
    return {ok:true,json:async()=>({...state})};}
@@ -23,10 +25,12 @@ const context={console,URLSearchParams,AbortController,setTimeout:(f,ms)=>{timeo
 vm.createContext(context);vm.runInContext(script,context);
 const flush=()=>new Promise(r=>setImmediate(r));
 (async()=>{await flush();assert(el('arm').disabled);assert(dirs.every(d=>d.disabled));
+ assert(!el('crawlGaitRow').hidden&&!el('crawlGait').disabled);
  el('crawlReady').checked=true;el('crawlReady').onchange();assert(!el('arm').disabled);
  await el('arm').onclick();assert(dirs.every(d=>!d.disabled));
  assert.equal(calls.at(-1).opt.body.get('mode'),'crawl');assert.equal(calls.at(-1).opt.body.get('ready'),'yes');
- assert.equal(el('connection').textContent,'Armed · crawl');assert(el('mode').disabled);
+ assert.equal(calls.at(-1).opt.body.get('gait'),'ripple');
+ assert.equal(el('connection').textContent,'Armed · crawl · ripple');assert(el('mode').disabled&&el('crawlGait').disabled);
  latency=20;const heartbeat=vm.runInContext('motion()',context);latency=0;
  dirs[2].onpointerdown({preventDefault(){},pointerId:1});
  assert.equal(calls.at(-1).opt.body.get('s'),'0');
@@ -41,12 +45,12 @@ const flush=()=>new Promise(r=>setImmediate(r));
    button.onpointerup();await flush();
  }
  el('mode').value='car';el('mode').onchange();
- assert(el('crawlTrimPanel').hidden);
+ assert(el('crawlTrimPanel').hidden&&el('crawlGaitRow').hidden);
  assert(el('arm').disabled&&el('speed').disabled&&el('clearanceText').textContent.includes('All wheels are raised'));
  assert.equal(el('arm').textContent,'ARM CAR');
  el('crawlReady').checked=true;el('crawlReady').onchange();await el('arm').onclick();
  assert.equal(calls.at(-1).opt.body.get('mode'),'car');
- assert(!calls.at(-1).opt.body.has('testPulses')&&dirs.every(d=>d.disabled));
+ assert(!calls.at(-1).opt.body.has('testPulses')&&!calls.at(-1).opt.body.has('gait')&&dirs.every(d=>d.disabled));
  state.carReady=true;await vm.runInContext('motion()',context);assert(dirs.every(d=>!d.disabled));
  for(const [id,level] of [['carHeightHigh','1'],['carHeightLow','-1']]){
    assert(!el(id).disabled);
