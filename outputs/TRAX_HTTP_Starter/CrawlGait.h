@@ -7,9 +7,9 @@ constexpr int CRAWL_MAX_FORWARD_TRIM=50;
 constexpr int CRAWL_MAX_BACKWARD_TRIM=30;
 constexpr int CRAWL_LIFT_BASE_DEG=75;
 constexpr int CRAWL_LIFT_TRAVEL_DEG=45;
-constexpr int CRAWL_FRONT_LEFT_LIFT_TRAVEL_DEG=60;
-static_assert(CRAWL_LIFT_BASE_DEG+CRAWL_FRONT_LEFT_LIFT_TRAVEL_DEG<=LEG_LIFT_MAX_DEG,
-              "Front-left crawl lift must stay within the lift range");
+constexpr int CRAWL_HIGH_LIFT_TRAVEL_DEG=60;
+static_assert(CRAWL_LIFT_BASE_DEG+CRAWL_HIGH_LIFT_TRAVEL_DEG<=LEG_LIFT_MAX_DEG,
+              "Raised crawl lift must stay within the lift range");
 
 struct CrawlGait {
   float phase=0.0f;
@@ -48,6 +48,8 @@ struct CrawlGait {
     constexpr float offsets[4]={0.50f,0.75f,0.00f,0.25f};
     constexpr int yawCenter[4]={LEG_CENTER_DEG,LEG_CENTER_DEG+12,LEG_CENTER_DEG,LEG_CENTER_DEG};
     constexpr int liftDirection[4]={-1,1,-1,1};
+    constexpr int liftTravel[4]={CRAWL_LIFT_TRAVEL_DEG,CRAWL_HIGH_LIFT_TRAVEL_DEG,
+                                 CRAWL_LIFT_TRAVEL_DEG,CRAWL_HIGH_LIFT_TRAVEL_DEG};
     for (int leg=0;leg<4;leg++) {
       float legPhase=phase+(reverseSwing?0.75f-offsets[leg]:offsets[leg]);
       if (legPhase>=1.0f) legPhase-=1.0f;
@@ -62,8 +64,7 @@ struct CrawlGait {
       const float yawStep=swinging?
         constrain((step-swingLiftLead)/(1.0f-2.0f*swingLiftLead),0.0f,1.0f):sqrtf(step);
       const float trajectory=yawHalfTravel*cosf(pi*yawStep)*(swinging?-1.0f:1.0f);
-      const int liftTravel=leg==1?CRAWL_FRONT_LEFT_LIFT_TRAVEL_DEG:CRAWL_LIFT_TRAVEL_DEG;
-      const float liftOffset=swinging?liftTravel*sinf(pi*step):0.0f;
+      const float liftOffset=swinging?liftTravel[leg]*sinf(pi*step):0.0f;
       const int yaw=yawCenter[leg]+int(roundf(trajectory*stride*(left?-1.0f:1.0f)));
       const int lift=LEG_CENTER_DEG+int(roundf((CRAWL_LIFT_BASE_DEG+liftOffset-LEG_CENTER_DEG)*liftDirection[leg]));
       angles[leg]=constrain(yaw,LEG_ROTATION_MIN_DEG,LEG_ROTATION_MAX_DEG);

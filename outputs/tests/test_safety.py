@@ -145,7 +145,7 @@ int main(){
      assert(angles[leg]+reverseAngles[leg]==2*stanceYaw[leg]);
      assert(angles[4+leg]==reverseAngles[4+leg]);
      const int lift=angles[4+leg]-stanceAngles[leg];
-     assert(abs(lift)<=(leg==1?60:45)&&lift*(leg%2?1:-1)>=0);
+     assert(abs(lift)<=((leg==1||leg==3)?60:45)&&lift*(leg%2?1:-1)>=0);
      if(lift){lifted[leg]=true;swingCount++;}
    }
    assert(swingCount<=1);
@@ -166,7 +166,7 @@ int main(){
      assert(sample(0.15f)==initialYaw);
      assert(abs(angles[leg+4]-stanceAngles[leg])>=20);
      const int midYaw=sample(0.5f);
-     assert(midYaw==stanceYaw[leg]&&abs(angles[leg+4]-stanceAngles[leg])==(leg==1?60:45));
+     assert(midYaw==stanceYaw[leg]&&abs(angles[leg+4]-stanceAngles[leg])==((leg==1||leg==3)?60:45));
      const int finalYaw=sample(0.85f);
      assert(abs(angles[leg+4]-stanceAngles[leg])>=20);
      assert(sample(0.99f)==finalYaw&&abs(angles[leg+4]-stanceAngles[leg])<=2);
@@ -560,25 +560,28 @@ int main(){
  }
  assert(!calibrationPulse&&!legPositionTest&&std::string(calAudit.endedBy)=="timer");
  assert(readPCAWord(0x08+4*7)==4096);
- server.args["mode"]="crawl-lift";server.args["seq"]="2";
+ server.args["mode"]="crawl-lift";server.args["seq"]="2";server.args["channel"]="6";
  server.call("/api/cal/leg");assert(server.code==400&&!calibrationPulse);
- server.args["channel"]="5";server.args.erase("hornDetached");
- server.call("/api/cal/leg");assert(server.code==200&&calibrationPulse&&legPositionStep==1);
- for(int angle:{75,135,75}){
-   assert(readPCAWord(0x08+4*5)==ticksAt(legAnglePulseUs(angle)));
-   for(int ch=0;ch<16;ch++)if(ch!=5)assert(readPCAWord(0x08+4*ch)==4096);
-   now+=LEG_POSITION_STEP_MS;safetyTick();
+ server.args.erase("hornDetached");
+ for(int channel:{5,7}){
+   server.args["channel"]=std::to_string(channel);server.args["seq"]=channel==5?"2":"3";
+   server.call("/api/cal/leg");assert(server.code==200&&calibrationPulse&&legPositionStep==1);
+   for(int angle:{75,135,75}){
+     assert(readPCAWord(0x08+4*channel)==ticksAt(legAnglePulseUs(angle)));
+     for(int ch=0;ch<16;ch++)if(ch!=channel)assert(readPCAWord(0x08+4*ch)==4096);
+     now+=LEG_POSITION_STEP_MS;safetyTick();
+   }
+   assert(!calibrationPulse&&!legPositionTest&&std::string(calAudit.endedBy)=="timer");
+   assert(readPCAWord(0x08+4*channel)==4096);
  }
- assert(!calibrationPulse&&!legPositionTest&&std::string(calAudit.endedBy)=="timer");
- assert(readPCAWord(0x08+4*5)==4096);
- server.args={{"session",calibrationLease},{"seq","3"},{"command","left"},
+ server.args={{"session",calibrationLease},{"seq","4"},{"command","left"},
               {"f0","2399"},{"f1","2399"},{"f2","2000"},{"f3","1300"},
               {"b0","1300"},{"b1","1300"},{"b2","1900"},{"b3","0"}};
  server.call("/api/cal/car-drive");assert(server.code==200&&calibrationPulse&&calAudit.carDriveTest);
  assert(readPCAWord(0x08+4*8)==ticksAt(1300)&&readPCAWord(0x08+4*9)==ticksAt(1300));
  assert(readPCAWord(0x08+4*10)==ticksAt(2000)&&readPCAWord(0x08+4*11)==ticksAt(1300));
  for(int ch=0;ch<8;ch++)assert(readPCAWord(0x08+4*ch)==4096);
- server.args["command"]="save";server.args["seq"]="4";
+ server.args["command"]="save";server.args["seq"]="5";
  server.call("/api/cal/car-drive");assert(server.code==409);
  now+=CAL_PULSE_MS;safetyTick();
  assert(!calibrationPulse&&std::string(calAudit.endedBy)=="timer");
@@ -588,7 +591,7 @@ int main(){
  const auto previousWheelBytes=wheelStorage.bytes;
  wheelStorage.failWrite=true;
  server.call("/api/cal/car-drive");assert(server.code==507&&carPulses.forward[2]==544);
- wheelStorage.failWrite=false;server.args["seq"]="5";
+ wheelStorage.failWrite=false;server.args["seq"]="6";
  server.call("/api/cal/car-drive");assert(server.code==200&&carPulses.forward[2]==2000);
  assert(wheelStorage.bytes==previousWheelBytes);
  carPulses=DEFAULT_CAR_PULSES;loadWheelCalibration();assert(carPulses.forward[2]==2000);

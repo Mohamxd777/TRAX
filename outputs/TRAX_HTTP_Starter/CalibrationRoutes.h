@@ -28,9 +28,9 @@ bool calibrationAuthorized() {
   return calibrationLease.length() && server.arg("session")==calibrationLease &&
     !armed && pcaReady && !updating && WiFi.status()==WL_CONNECTED;
 }
-constexpr int FRONT_LEFT_CRAWL_LIFT_US[LEG_POSITION_STEPS]={
+constexpr int CRAWL_LIFT_CHECK_US[LEG_POSITION_STEPS]={
   legAnglePulseUs(CRAWL_LIFT_BASE_DEG),
-  legAnglePulseUs(CRAWL_LIFT_BASE_DEG+CRAWL_FRONT_LEFT_LIFT_TRAVEL_DEG),
+  legAnglePulseUs(CRAWL_LIFT_BASE_DEG+CRAWL_HIGH_LIFT_TRAVEL_DEG),
   legAnglePulseUs(CRAWL_LIFT_BASE_DEG)
 };
 void setupCalibrationRoutes() {
@@ -162,7 +162,7 @@ void setupCalibrationRoutes() {
     const bool allLegs=mode=="center-all";
     const bool servoWriteTest=mode=="servo-write";
     const bool crawlLiftTest=mode=="crawl-lift";
-    const int* positionTest=servoWriteTest?LEG_SERVO_WRITE_US:crawlLiftTest?FRONT_LEFT_CRAWL_LIFT_US:nullptr;
+    const int* positionTest=servoWriteTest?LEG_SERVO_WRITE_US:crawlLiftTest?CRAWL_LIFT_CHECK_US:nullptr;
     if((!jog&&!rangeTest&&!allLegs&&!positionTest&&mode!="center") || server.arg("clear")!="yes" ||
        (!allLegs && !integerArg("channel",channel,0,7)) || !integerArg("seq",sequence,1,9999999)) {
       error(400,"Confirm the selected joints can move freely");
@@ -172,10 +172,10 @@ void setupCalibrationRoutes() {
       error(400,"Remove the CH7 horn and confirm the shaft can turn freely");
       return;
     }
-    if(crawlLiftTest&&channel!=5){error(400,"The crawl lift check uses CH5");return;}
+    if(crawlLiftTest&&channel!=5&&channel!=7){error(400,"Select CH5 or CH7 for the crawl lift check");return;}
     const int lastChannel=allLegs?7:channel;
     const int lowDeg=crawlLiftTest?CRAWL_LIFT_BASE_DEG:channel<4?LEG_ROTATION_MIN_DEG:LEG_LIFT_MIN_DEG;
-    const int highDeg=crawlLiftTest?CRAWL_LIFT_BASE_DEG+CRAWL_FRONT_LEFT_LIFT_TRAVEL_DEG:
+    const int highDeg=crawlLiftTest?CRAWL_LIFT_BASE_DEG+CRAWL_HIGH_LIFT_TRAVEL_DEG:
       channel<4?LEG_ROTATION_MAX_DEG:LEG_LIFT_MAX_DEG;
     const uint32_t duration=positionTest?LEG_POSITION_STEPS*LEG_POSITION_STEP_MS:
       rangeTest?LEG_SWEEP_LIMIT_MS:(jog?2*LEG_JOG_STEP_MS:CAL_PULSE_MS);

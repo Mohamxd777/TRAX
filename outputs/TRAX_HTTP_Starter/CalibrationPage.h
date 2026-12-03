@@ -82,7 +82,7 @@ details[open]>summary{margin-bottom:10px}details.more{border-top:1px solid var(-
 </select></label>
 <label class="confirm"><input id="legClear" type="checkbox"> This joint is unloaded and can move freely.</label>
 <div class="row"><button id="legJog" disabled>Test joint</button><button id="legCenter" disabled>Center for horn fitting</button><button id="legSweep" disabled>Test working range</button></div>
-<p id="crawlLiftCheck" hidden><button id="legCrawlLift" disabled>Test front-left crawl lift</button></p>
+<p id="crawlLiftCheck" hidden><button id="legCrawlLift" disabled>Test crawl lift</button></p>
 <p>Rotation tests use 20°–160° and lift tests use 30°–150°. Switch off servo power before fitting horns.</p>
 <h3>All leg joints</h3>
 <label class="confirm"><input id="allLegsClear" type="checkbox"> All eight leg joints are unloaded and can move freely.</label>
@@ -110,9 +110,11 @@ async function api(path,data,timeout=2500){const a=new AbortController(),timer=s
 function controls(){
   const locked=busy||!!wheelRun;
   actions.forEach(id=>$(id).disabled=!session||locked);
-  const frontLeftLift=$('legChannel').value==='5';
-  $('crawlLiftCheck').hidden=!frontLeftLift;
-  $('legCrawlLift').disabled=!session||locked||!frontLeftLift;
+  const liftChannel=$('legChannel').value;
+  const crawlLift=liftChannel==='5'||liftChannel==='7';
+  $('crawlLiftCheck').hidden=!crawlLift;
+  $('legCrawlLift').disabled=!session||locked||!crawlLift;
+  $('legCrawlLift').textContent=liftChannel==='7'?'Test back-right crawl lift':'Test front-left crawl lift';
   [...Object.keys(carCommands),...carPulseFields].forEach(id=>$(id).disabled=!session||locked);
   ['finderForward','finderBackward','finderStill'].forEach(id=>$(id).disabled=!session||locked||!finderReading);
   const picked=finderChoices[Number($('wheel').value)];
@@ -347,17 +349,18 @@ $('legSweepRear').onclick=()=>testLegRanges(
   Array.from($('legChannel').options).filter(joint=>joint.value==='4'||joint.value==='7'),
   'rearLiftsClear','both rear lifters');
 $('legCrawlLift').onclick=()=>{
-  if(document.hidden||$('legChannel').value!=='5')return;
+  const channel=Number($('legChannel').value);
+  if(document.hidden||(channel!==5&&channel!==7))return;
   if(!$('legClear').checked){
-    $('message').textContent='Confirm the front-left joint can move freely first.';
+    $('message').textContent='Confirm the selected lift joint can move freely first.';
     return;
   }
   return action(async e=>{
-    const run=await runLegTest('crawl-lift',5,e,'Front-left lift test. Watch the wheel on the middle step.');
+    const run=await runLegTest('crawl-lift',channel,e,`CH${channel} crawl lift test. Watch the wheel on the middle step.`);
     if(run&&e===epoch){
-      if(!legTestFinished(run.audit,5))throw Error('Front-left lift test was interrupted.');
+      if(!legTestFinished(run.audit,channel))throw Error(`CH${channel} crawl lift test was interrupted.`);
       const {lowDeg,highDeg}=run.result;
-      $('message').textContent=`CH5 completed ${lowDeg}° → ${highDeg}° → ${lowDeg}°. Did the front-left wheel rise on the middle step?`;
+      $('message').textContent=`CH${channel} completed ${lowDeg}° → ${highDeg}° → ${lowDeg}°. Did the wheel rise on the middle step?`;
     }
   });
 };
