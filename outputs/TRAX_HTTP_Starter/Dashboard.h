@@ -1,0 +1,200 @@
+#pragma once
+const char PAGE[] PROGMEM = R"HTML(
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TRAX Control</title>
+<style>
+:root{color-scheme:dark;--bg:#101923;--panel:#182633;--line:#344758;--text:#edf4f8;--muted:#b7c9d6;--accent:#99ddfc;--button:#2c5771}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
+main{max-width:600px;margin:auto;padding:clamp(14px,4vw,30px)}
+header,.mode-row,.height-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{margin-bottom:12px}h1{font-size:1.6rem;margin:0;letter-spacing:.03em}
+a{color:var(--accent);text-underline-offset:.2em}
+section{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:clamp(12px,3vw,18px);margin:12px 0}
+p{margin:9px 0;color:var(--muted)}#notice{color:var(--text)}
+button,select{font:inherit;min-height:44px;border-radius:9px}
+button{border:0;background:var(--button);color:var(--text);font-weight:650;touch-action:none;user-select:none;cursor:pointer}
+button:disabled{opacity:.45;cursor:default}button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+select{padding:0 12px;background:var(--bg);color:var(--text);border:1px solid var(--line)}
+.wide{width:100%;margin-top:4px}.stop{background:#a83547}
+.confirm{display:flex;align-items:flex-start;gap:9px}
+.confirm input{width:19px;height:19px;flex:none;margin:3px 0 0;accent-color:var(--accent)}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;text-align:center}
+.grid button{min-height:56px;padding:4px;font-size:clamp(.86rem,3.6vw,1rem)}
+.grid [data-dir=f]{grid-column:2}.grid [data-dir=l]{grid-column:1;grid-row:2}
+.grid #stop{grid-column:2;grid-row:2}.grid [data-dir=r]{grid-column:3;grid-row:2}
+.grid [data-dir=b]{grid-column:2;grid-row:3}
+.height-row button{flex:1 1 108px}.height-row strong{flex-basis:100%}
+#connection{color:var(--accent);font-weight:650;margin:0}
+#message{color:#ffda9e;margin:8px 0}#message:empty{display:none}
+#motionHelp{margin:10px 0 0;text-align:center}
+#speedRow{margin-top:14px}#speed{width:100%;accent-color:var(--accent);min-height:30px}
+details{margin-top:10px;color:var(--muted)}summary{cursor:pointer}
+.trim-row{display:block;margin-top:10px}.trim-row input{display:block;width:100%;min-height:30px;accent-color:var(--accent)}
+.hardware{display:flex;gap:8px 16px;flex-wrap:wrap;font-size:.9rem;margin:6px 0}
+</style></head>
+<body><main>
+<header><h1>TRAX controller</h1><a href="/calibrate">Servo Setup</a></header>
+<p id="connection" role="status">Connecting…</p>
+<p id="message" role="status"></p>
+<section aria-label="Drive setup">
+<div class="mode-row"><label for="mode">Drive mode</label>
+<select id="mode"><option value="crawl" selected>Crawl</option><option value="car">Car</option><option value="wheels">Wheels only</option></select></div>
+<p id="notice">Checking connection…</p>
+<p id="crawlCheck"><label class="confirm"><input id="crawlReady" type="checkbox"><span id="clearanceText">Leg horns are secured and TRAX is clear to move.</span></label></p>
+<button id="arm" class="wide" disabled>ARM CRAWL</button>
+</section>
+<section id="carPanel" aria-label="Ride height" hidden>
+<div class="height-row"><strong>Ride height</strong><button id="carHeightHigh" disabled>High</button><button id="carHeightLow" disabled>Low</button></div>
+</section>
+<section aria-label="Direction controls">
+<div class="grid">
+<button data-dir="f" aria-label="Forward" disabled>▲ Forward</button>
+<button data-dir="l" aria-label="Left" disabled>◀ Left</button>
+<button id="stop" class="stop">STOP</button>
+<button data-dir="r" aria-label="Right" disabled>Right ▶</button>
+<button data-dir="b" aria-label="Backward" disabled>▼ Back</button>
+</div>
+<div id="speedRow"><label for="speed">Speed <strong id="speedText">20%</strong></label><input id="speed" type="range" min="5" max="40" value="20"></div>
+<p id="motionHelp">Hold a direction to move. Release to disarm.</p>
+</section>
+<details id="crawlTrimPanel"><summary>Crawl trim</summary>
+<label class="trim-row">Forward · <strong id="crawlForwardTrimValue"></strong><input id="crawlForwardTrim" type="range" min="-50" max="50" step="1" value="45" aria-label="Forward crawl trim"></label>
+<label class="trim-row">Backward · <strong id="crawlBackwardTrimValue"></strong><input id="crawlBackwardTrim" type="range" min="-30" max="30" step="1" value="6" aria-label="Backward crawl trim"></label>
+</details>
+<details><summary>Connection details</summary><div class="hardware"><span id="ip">IP —</span><span id="pca">PCA9685 —</span><span id="mpu">MPU6050 —</span></div></details>
+</main>
+<script>
+const $=id=>document.getElementById(id),buttons=[...document.querySelectorAll('[data-dir]')];
+let held=null,armed=false,online=false,lease='',seq=0,busy=false,polling=false,epoch=0,failures=0,armPending=false,status=null;
+let pendingHeight=0;
+async function request(path,data,timeout=450){const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),timeout);try{const r=await fetch(path,{method:data?'POST':'GET',body:data?new URLSearchParams(data):undefined,cache:'no-store',signal:abort.signal});const j=await r.json();if(!r.ok){const e=Error(j.error||`HTTP ${r.status}`);e.status=r.status;throw e}return j}finally{clearTimeout(timer)}}
+function updateControls(){
+  const mode=$('mode').value,car=mode==='car',legs=mode!=='wheels',remoteArmed=online&&status?.armed;
+  const calibrated=!!status?.calibrated;
+  const canDrive=armed&&!pendingHeight&&(!car||status?.carReady);
+  const canSetHeight=armed&&car&&status?.carReady&&!pendingHeight&&!held&&!status.throttle&&!status.steer;
+  $('carHeightHigh').disabled=$('carHeightLow').disabled=!canSetHeight;
+  $('mode').disabled=!!remoteArmed||armPending;
+  $('crawlCheck').hidden=!legs;
+  $('clearanceText').textContent=car?'All wheels are raised, the leg horns are secured, and TRAX is clear to move.':
+    'Leg horns are secured and TRAX is clear to move.';
+  $('carPanel').hidden=!car;
+  $('crawlTrimPanel').hidden=mode!=='crawl';
+  $('speed').disabled=car;
+  $('speedRow').hidden=car;
+  $('crawlReady').disabled=!!remoteArmed||armPending;
+  if(online&&!status?.pca){
+    $('notice').textContent='PCA9685 unavailable. Check the connection before arming.';
+  }else if(car){
+    if(armed&&!status?.carReady)$('notice').textContent='Setting car pose…';
+    else $('notice').textContent=armed?'Car ready. Hold a direction to drive.':'Arming aligns the legs for wheel drive.';
+  }else{
+    $('notice').textContent=legs?'Arming sets the crawl stance. Hold a direction to crawl.':
+      calibrated?'Wheel calibration is saved.':'Calibrate wheels to enable wheel drive.';
+  }
+  $('arm').disabled=!online||armPending||(!armed&&(remoteArmed||!status?.pca||
+    (legs?!$('crawlReady').checked:!calibrated)));
+  $('arm').textContent=armed?'DISARM':car?'ARM CAR':legs?'ARM CRAWL':'ARM WHEELS';
+  $('motionHelp').textContent=car?'Release to stop the wheels. STOP disarms the car.':
+    'Hold a direction to move. Release to disarm.';
+  buttons.forEach(b=>b.disabled=!canDrive);
+}
+function render(r){
+  failures=0;online=true;status=r;$('message').textContent='';
+  armed=!!(r.armed&&lease&&r.lease===lease);
+  $('connection').textContent=r.armed?'Armed · '+r.mode+(r.carTestedPulses?' · tested pulses':''):'Connected · disarmed';
+  $('ip').textContent='IP '+r.ip;$('pca').textContent='PCA9685 '+(r.pca?'ready':'missing');
+  $('mpu').textContent='MPU6050 '+(r.mpu?'responding':'missing');
+  if(!armed){held=null;lease=''}
+  updateControls();
+}
+function failed(e){const wasArmed=armed;held=null;pendingHeight=0;armed=false;online=false;lease='';epoch++;if(!e.status)failures++;$('connection').textContent=e.status?'Connected · controls paused':failures>=3?'Disconnected':'Connection delayed · controls paused';updateControls();$('message').textContent=e.name==='AbortError'?'Waiting for TRAX to respond…':e.message;if(wasArmed)request('/api/stop',{},1000).catch(()=>{})}
+async function stop(source='controller-stop'){
+  held=null;pendingHeight=0;lease='';armed=false;
+  const myEpoch=++epoch;updateControls();
+  try{const r=await request('/api/stop',{source},1000);if(myEpoch===epoch)render(r)}
+  catch(e){if(myEpoch===epoch)failed(e)}
+}
+async function motion(){
+  if(!armed||busy||document.hidden)return;
+  busy=true;
+  const myEpoch=epoch,v=Number($('speed').value),d=held,height=pendingHeight;
+  try{
+    const command={lease,seq:++seq,t:d==='f'?v:d==='b'?-v:0,s:d==='r'?v:d==='l'?-v:0};
+    if($('mode').value==='crawl'&&(d==='f'||d==='b')){
+      command.crawlTrim=$(d==='f'?'crawlForwardTrim':'crawlBackwardTrim').value;
+    }
+    if(height)command.height=height;
+    const r=await request('/api/drive',command);
+    if(myEpoch===epoch){
+      if(height)pendingHeight=0;
+      render(r);
+    }
+  }catch(e){if(myEpoch===epoch)failed(e)}
+  finally{
+    busy=false;
+    if(armed&&(myEpoch!==epoch||held!==d||pendingHeight))motion();
+  }
+}
+function releaseDirection(){
+  if(!held)return;
+  if($('mode').value==='car'){held=null;motion()}else stop();
+}
+for(const b of buttons){
+  b.onpointerdown=e=>{if(b.disabled||held)return;e.preventDefault();held=b.dataset.dir;b.setPointerCapture(e.pointerId);updateControls();motion()};
+  b.onpointerup=releaseDirection;
+  b.onpointercancel=b.onlostpointercapture=()=>{if(held)stop()};
+}
+$('carHeightHigh').onclick=()=>setHeight(1,$('carHeightHigh'));
+$('carHeightLow').onclick=()=>setHeight(-1,$('carHeightLow'));
+function setHeight(level,button){
+  if(button.disabled)return;
+  pendingHeight=level;
+  updateControls();
+  motion();
+}
+$('stop').onclick=()=>stop();
+$('crawlReady').onchange=updateControls;
+$('mode').onchange=()=>{
+  if($('mode').value==='car')$('crawlReady').checked=false;
+  updateControls();
+};
+$('arm').onclick=async()=>{
+  if(armed){await stop();return}
+  if($('arm').disabled)return;
+  const myEpoch=++epoch,mode=$('mode').value;
+  armPending=true;updateControls();
+  try{
+    const command={mode,ready:$('crawlReady').checked?'yes':''};
+    const r=await request('/api/arm',command,1000);
+    if(myEpoch!==epoch){request('/api/stop',{},1000).catch(()=>{});return}
+    lease=r.lease;seq=0;render(r);
+  }catch(e){if(myEpoch===epoch)failed(e)}
+  finally{armPending=false;updateControls()}
+};
+$('speed').oninput=()=>{$('speedText').textContent=$('speed').value+'%'};
+for(const id of ['crawlForwardTrim','crawlBackwardTrim']){
+  const slider=$(id),key='trax.'+id;
+  try{
+    const stored=localStorage.getItem(key);
+    const value=Number(stored);
+    if(stored!==null&&Number.isInteger(value)&&value>=Number(slider.min)&&value<=Number(slider.max))slider.value=value;
+  }catch{}
+  const show=()=>{
+    const trim=Number(slider.value);
+    $(id+'Value').textContent=trim===0?'Balanced':`Shorten ${trim>0?'left':'right'} ${Math.abs(trim)}%`;
+  };
+  show();
+  slider.oninput=()=>{
+    show();
+    try{localStorage.setItem(key,slider.value)}catch{}
+  };
+}
+setInterval(motion,150);
+async function poll(){if(polling||busy||armed||armPending||document.hidden)return;polling=true;const myEpoch=epoch;try{const r=await request('/api/status',undefined,2000);if(myEpoch===epoch)render(r)}catch(e){if(myEpoch===epoch)failed(e)}finally{polling=false}}
+setInterval(poll,800);poll();
+window.addEventListener('blur',()=>{if(lease||armPending)stop('controller-blur')});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&(lease||armPending))stop('controller-hidden')});
+window.addEventListener('pagehide',()=>{held=null;if(lease||armPending)navigator.sendBeacon('/api/stop',new URLSearchParams({source:'controller-pagehide'}))});
+</script></body></html>
+)HTML";

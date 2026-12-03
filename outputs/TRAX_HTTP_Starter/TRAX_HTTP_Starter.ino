@@ -1,0 +1,543 @@
+// TRAX: AI Thinker ESP32-CAM, Arduino ESP32 3.3.3.
+// GPIO13/14 belong to the SD interface: do not initialize SD/SD_MMC.
+#include <Arduino.h>
+#include <WiFi.h>
+#include <WebServer.h>
+#include <ArduinoOTA.h>
+#include <ESPmDNS.h>
+#include <Wire.h>
+#include <Adafruit_PWMServoDriver.h>
+#include <esp_ota_ops.h>
+#include <esp_system.h>
+#include <esp_wifi.h>
+#include "Secrets.h"
+#include "Calibration.h"
+#include "Dashboard.h"
+#include "WheelCalibration.h"
+#include "CrawlGait.h"
+#include "CalibrationPage.h"
+
+constexpr uint32_t COMMAND_TIMEOUT_MS = 600;
+constexpr uint32_t CRAWL_UPDATE_MS=30;
+constexpr uint32_t CAR_POSE_STEP_MS=240;
+constexpr uint8_t CAR_POSE_STEPS=12;
+constexpr int CAR_LOW_HEIGHT_OFFSET_DEG=-24;
+constexpr int CAR_HIGH_HEIGHT_OFFSET_DEG=LEG_LIFT_MAX_DEG-LEG_CENTER_DEG;
+static_assert(LEG_CENTER_DEG-CAR_HIGH_HEIGHT_OFFSET_DEG>=LEG_LIFT_MIN_DEG,
+              "Mirrored high ride height must stay within the lift range");
+constexpr uint32_t CAR_HEIGHT_SETTLE_MS=500;
+class TRAXWebServer : public WebServer {
+public:
+  TRAXWebServer():WebServer(80){}
+  bool listening(){return bool(_server);}
+};
+TRAXWebServer server;
+Adafruit_PWMServoDriver pwm(0x40, Wire);
+bool pcaReady=false, mpuPresent=false, armed=false, services=false, updating=false;
+bool crawlArmed=false,crawlMoving=false;
+int crawlStraightTrim=0;
+bool carArmed=false,carReady=false;
+bool carTestedPulses=false;
+uint8_t carPoseStep=0;
+uint8_t carCenterChannel=0;
+uint32_t carPoseAt=0;
+int carHeightLevel=0;
+uint32_t carHeightAt=0;
+CrawlGait crawlGait;
+uint32_t crawlPoseAt=0;
+int legPrescale=0;
+int throttle=0, steer=0;
+uint32_t lastCommand=0,lastProbe=0,lastWiFiTry=0,lastLog=0,sequence=0;
+uint32_t lastServiceTry=0;
+String lease;
+IPAddress serviceIP;
+SemaphoreHandle_t motorMutex;
+struct MotorLock {
+  MotorLock(){xSemaphoreTakeRecursive(motorMutex,portMAX_DELAY);}
+  ~MotorLock(){xSemaphoreGiveRecursive(motorMutex);}
+};
+
+bool responds(uint8_t addr) {
+  Wire.beginTransmission(addr); return Wire.endTransmission()==0;
+}
+bool allOff() {
+  // Explicit PCA9685 FULL_OFF; one transaction disables all sixteen channels.
+  Wire.beginTransmission(0x40); Wire.write(0xFA);
+  Wire.write(0); Wire.write(0); Wire.write(0); Wire.write(0x10);
+  return Wire.endTransmission()==0;
+}
+#include "CalibrationAudit.h"
+void disarm() {
+  MotorLock lock;
+  armed=crawlArmed=crawlMoving=false; throttle=steer=0; lease=""; sequence=0;
+  crawlStraightTrim=0;
+  carArmed=carReady=false;
+  carTestedPulses=false;
+  recordCalEnd("disarmed");calibrationLease="";calibrationPulse=calibrationWheelHeld=calibrationWheelWrap=false;
+  legJogPending=false;
+  legPositionTest=nullptr;legPositionStep=0;
+  legSweepPhase=LegSweepPhase::idle;
+  if (pcaReady && !allOff()) pcaReady=false;
+}
+void disarmBecause(const char* reason) {
+  MotorLock lock;
+  bool wasActive=calibrationPulse;
+  disarm();
+  if(wasActive)calAudit.endedBy=reason;
+}
+bool writeLegAngle(int channel,int angle) {
+  const int us=legAnglePulseUs(angle);
+  const int ticks=(us*25+(legPrescale+1)/2)/(legPrescale+1);
+  if (pwm.setPWM(channel,0,ticks)!=0) {
+    disarm();
+    pcaReady=false;
+    return false;
+  }
+  return true;
+}
+bool prepareLegPose() {
+  legPrescale=readPCAByte(0xFE);
+  const int mode=readPCAByte(0);
+  if (legPrescale<110 || legPrescale>135 || mode<0 || (mode&0x30)!=0x20 || !allOff()) {
+    disarm();
+    pcaReady=false;
+    return false;
+  }
+  return true;
+}
+bool writeCrawlPose(uint32_t elapsed) {
+  int angles[8];
+  crawlGait.pose(elapsed,throttle,steer,angles,crawlStraightTrim);
+  for (int channel=0;channel<8;channel++) {
+    if (!writeLegAngle(channel,angles[channel])) return false;
+  }
+  return true;
+}
+bool startCrawl() {
+  if (!prepareLegPose()) return false;
+  crawlGait=CrawlGait{};
+  crawlPoseAt=millis();
+  return writeCrawlPose(0);
+}
+bool crawlTick(uint32_t now) {
+  const bool moving=throttle!=0 || steer!=0;
+  if (!moving && !crawlMoving && !crawlGait.settling()) return true;
+  const bool changed=moving!=crawlMoving;
+  const uint32_t elapsed=now-crawlPoseAt;
+  if (!changed && elapsed<CRAWL_UPDATE_MS) return true;
+  crawlPoseAt=now;
+  if (!writeCrawlPose(changed?0:constrain(elapsed,uint32_t(0),2*CRAWL_UPDATE_MS))) return false;
+  crawlMoving=moving;
+  return true;
+}
+bool startCar() {
+  if (!prepareLegPose()) return false;
+  carCenterChannel=0;
+  carPoseStep=0;
+  carPoseAt=millis();
+  carHeightLevel=0;
+  return true;
+}
+bool writeCarLiftAngle(int leg,int offset) {
+  // Lift horn directions alternate by corner. A positive offset lowers the wheels.
+  constexpr int direction[4]={1,-1,1,-1};
+  return writeLegAngle(leg+4,LEG_CENTER_DEG+direction[leg]*offset);
+}
+bool writeCarLift(int offset) {
+  for (int leg=0;leg<4;leg++) {
+    if (!writeCarLiftAngle(leg,offset)) return false;
+  }
+  return true;
+}
+bool carDriveReady() {
+  return carReady && (carHeightLevel==0 || uint32_t(millis()-carHeightAt)>=CAR_HEIGHT_SETTLE_MS);
+}
+void carTick(uint32_t now) {
+  if (carReady || uint32_t(now-carPoseAt)<CAR_POSE_STEP_MS) return;
+  if (carCenterChannel<8) {
+    if (!writeLegAngle(carCenterChannel,LEG_CENTER_DEG))return;
+    carCenterChannel++;
+    carPoseAt=now;
+    return;
+  }
+  if (carPoseStep==CAR_POSE_STEPS) {
+    carReady=true;
+    return;
+  }
+  // TRAX yaw channels 0–3 and lift channels 4–7 are BL, FL, FR, BR.
+  constexpr uint8_t order[4]={2,3,0,1};
+  constexpr int yaw[4]={140,57,135,43};
+  // Stagger lift, yaw, and lowering commands to reduce simultaneous servo startup load.
+  if (carPoseStep<4) {
+    if (!writeCarLiftAngle(carPoseStep,CAR_LOW_HEIGHT_OFFSET_DEG)) return;
+  } else if (carPoseStep<8) {
+    const int leg=order[carPoseStep-4];
+    if (!writeLegAngle(leg,yaw[leg])) return;
+  } else {
+    if (!writeCarLiftAngle(carPoseStep-8,0)) return;
+  }
+  carPoseStep++;
+  carPoseAt=now;
+}
+void legSweepTick(uint32_t now) {
+  if(legSweepPhase==LegSweepPhase::idle)return;
+  const uint32_t elapsed=now-legSweepPhaseAt;
+  if(legSweepPhase==LegSweepPhase::settle) {
+    if(elapsed<LEG_SWEEP_SETTLE_MS)return;
+    if(!allOff()){disarmBecause("cal_pca_off_failed");return;}
+    recordCalEnd("timer");
+    calibrationPulse=false;
+    legSweepPhase=LegSweepPhase::idle;
+    calAudit.sweepComplete=true;
+    return;
+  }
+  if(legSweepPhase==LegSweepPhase::firstHold || legSweepPhase==LegSweepPhase::secondHold) {
+    if(elapsed<LEG_SWEEP_SETTLE_MS)return;
+    legSweepPhase=legSweepPhase==LegSweepPhase::firstHold?LegSweepPhase::secondEnd:LegSweepPhase::center;
+    legSweepPhaseAt=now;
+    return;
+  }
+  if(uint32_t(now-legSweepStepAt)<LEG_SWEEP_UPDATE_MS)return;
+  const int low=calAudit.sweepLowUs,high=calAudit.sweepHighUs;
+  // CH7 has the opposite horn direction to CH4. Start both rear lifts in the same physical direction.
+  const bool mirroredRearLift=calAudit.channel==7;
+  const int first=mirroredRearLift?high:low;
+  const int second=mirroredRearLift?low:high;
+  int from=LEG_CENTER_US,to=first;
+  if(legSweepPhase==LegSweepPhase::secondEnd){from=first;to=second;}
+  else if(legSweepPhase==LegSweepPhase::center){from=second;to=LEG_CENTER_US;}
+  const int delta=to-from;
+  const uint32_t travelMs=LEG_SWEEP_TRAVEL_MS*uint32_t(abs(delta))/uint32_t(high-low);
+  const bool reached=elapsed>=travelMs;
+  const int pulseUs=reached?to:from+delta*int(elapsed)/int(travelMs);
+  const int ticks=(pulseUs*25+(calAudit.prescale+1)/2)/(calAudit.prescale+1);
+  if(pwm.setPWM(calAudit.channel,0,ticks)!=0){disarmBecause("cal_pca_write_failed");return;}
+  if(readPCAWord(0x08+4*calAudit.channel)!=ticks){disarmBecause("cal_pca_readback_failed");return;}
+  calAudit.sweepPulseUs=pulseUs;
+  if(pulseUs<calAudit.sweepMinReachedUs)calAudit.sweepMinReachedUs=pulseUs;
+  if(pulseUs>calAudit.sweepMaxReachedUs)calAudit.sweepMaxReachedUs=pulseUs;
+  legSweepStepAt=now;
+  if(reached) {
+    if(legSweepPhase==LegSweepPhase::firstEnd)legSweepPhase=LegSweepPhase::firstHold;
+    else if(legSweepPhase==LegSweepPhase::secondEnd){calAudit.sweepTravelMs=elapsed;legSweepPhase=LegSweepPhase::secondHold;}
+    else legSweepPhase=LegSweepPhase::settle;
+    legSweepPhaseAt=now;
+  }
+}
+void wheelWrapTick(uint32_t elapsed) {
+  const uint32_t step=elapsed/WHEEL_WRAP_STEP_MS;
+  if(step==wheelWrapStep)return;
+  const int pulse=wheelWrapPulseUs(step);
+  const int divisor=calAudit.prescale+1;
+  const int ticks=(pulse*25+divisor/2)/divisor;
+  if(pwm.setPWM(calAudit.channel,0,ticks)!=0){
+    disarmBecause("cal_pca_write_failed");
+    return;
+  }
+  if(readPCAWord(0x08+4*calAudit.channel)!=ticks){
+    disarmBecause("cal_pca_readback_failed");
+    return;
+  }
+  wheelWrapStep=step;
+  calAudit.wrapSteps++;
+  calAudit.wrapPulseUs=pulse;
+}
+void safetyTick() {
+  MotorLock lock;
+  if(calibrationLease.length()) {
+    if(WiFi.status()!=WL_CONNECTED)disarmBecause("wifi_lost");
+    else if(updating)disarmBecause("ota_active");
+    else if(uint32_t(millis()-calibrationTouched)>=CAL_SESSION_MS)disarmBecause("session_idle_timeout");
+    else if(uint32_t(millis()-calibrationStarted)>=900000)disarmBecause("session_max_timeout");
+  }
+  if(calibrationPulse) {
+    const uint32_t elapsed=millis()-calibrationPulseAt;
+    const bool expired=calibrationWheelHeld?uint32_t(millis()-calibrationTouched)>=WHEEL_TEST_KEEPALIVE_MS:
+                                           elapsed>=calibrationPulseLimitMs;
+    if(expired) {
+      if(legSweepPhase!=LegSweepPhase::idle){disarmBecause("leg_sweep_timeout");return;}
+      if(legPositionTest&&legPositionStep!=LEG_POSITION_STEPS){
+        disarmBecause("leg_position_test_timeout");
+        return;
+      }
+      if(allOff()) {
+        recordCalEnd(calibrationWheelHeld?"hold_timeout":"timer");
+        if(calAudit.rawWheelPulse){
+          for(int i=0;i<4;i++)if(WHEEL_CH[i]==calAudit.channel)rememberRawPulse(i,calAudit.pulseUs);
+        }
+        calibrationPulse=calibrationWheelHeld=calibrationWheelWrap=false;
+        legJogPending=false;
+        legPositionTest=nullptr;legPositionStep=0;
+      } else {
+        disarmBecause("cal_pca_off_failed");
+        pcaReady=false;
+      }
+    } else if(calibrationWheelWrap) {
+      wheelWrapTick(elapsed);
+    } else if(legSweepPhase!=LegSweepPhase::idle) {
+      legSweepTick(millis());
+    } else if(legPositionTest&&legPositionStep<LEG_POSITION_STEPS&&
+              elapsed>=legPositionStep*LEG_POSITION_STEP_MS) {
+      const int pulseUs=legPositionTest[legPositionStep];
+      const int ticks=(pulseUs*25+(calAudit.prescale+1)/2)/(calAudit.prescale+1);
+      if(pwm.setPWM(calAudit.channel,0,ticks)!=0) disarmBecause("cal_pca_write_failed");
+      else if(readPCAWord(0x08+4*calAudit.channel)!=ticks) disarmBecause("cal_pca_readback_failed");
+      else legPositionStep++;
+    } else if(legJogPending && elapsed>=LEG_JOG_STEP_MS) {
+      legJogPending=false;
+      const int pulseUs=LEG_CENTER_US+LEG_JOG_OFFSET_US;
+      const int ticks=(pulseUs*25+(calAudit.prescale+1)/2)/(calAudit.prescale+1);
+      calAudit.secondPulseUs=pulseUs;
+      calAudit.secondExpectedOff=ticks;
+      if(pwm.setPWM(calAudit.channel,0,ticks)!=0) {
+        disarmBecause("cal_pca_write_failed");
+      } else {
+        calAudit.secondReadbackOff=readPCAWord(0x08+4*calAudit.channel);
+        if(calAudit.secondReadbackOff!=ticks)disarmBecause("cal_pca_readback_failed");
+      }
+    }
+  }
+  if (armed && (WiFi.status()!=WL_CONNECTED || updating ||
+                uint32_t(millis()-lastCommand)>=COMMAND_TIMEOUT_MS)) {
+    disarm(); Serial.println("Safety stop: command lease expired / link lost");
+  } else if (armed && crawlArmed) {
+    crawlTick(millis());
+  } else if (armed && carArmed) {
+    carTick(millis());
+  }
+}
+void probeBus() {
+  MotorLock lock;
+  bool found=responds(0x40);
+  if (!found) { disarmBecause("pca_lost"); pcaReady=false; }
+  else if (!pcaReady) {
+    // Disable retained output registers before configuring oscillator/frequency.
+    bool safe=allOff();
+    if (safe && pwm.begin()) {
+      pwm.setPWMFreq(50);
+      pcaReady=allOff();
+    }
+    Serial.printf("PCA9685 initialized: %s\n",pcaReady?"yes (outputs OFF)":"no");
+  }
+  // Presence only: no IMU configuration, readout or balance control claimed.
+  mpuPresent=responds(0x68)||responds(0x69);
+}
+bool applyDrive(int straightTrim) {
+  MotorLock lock;
+  const bool tested=carArmed&&carTestedPulses;
+  if (!armed || !pcaReady || (!wheelsCalibrated&&!tested)) return false;
+  int left=constrain(throttle+steer,-40,40);
+  int right=constrain(throttle-steer,-40,40);
+  if (carArmed && !tested && steer==0 && throttle!=0 && straightTrim!=0) {
+    int &faster=straightTrim>0?left:right;
+    int &slower=straightTrim>0?right:left;
+    const int floor=useMeasuredWheelPulses?
+      std::max(WHEEL_DRIVE_REFERENCE_US-WHEEL_MEASURED_LOW_US,WHEEL_MEASURED_HIGH_US-WHEEL_DRIVE_REFERENCE_US):1;
+    const int base=std::max(abs(left),floor);
+    const int reduction=(base*abs(straightTrim)+50)/100;
+    const int reduced=std::max(floor,base-reduction);
+    const int sign=throttle>0?1:-1;
+    faster=sign*reduced;
+    // Once the faster side reaches its tested pulse, boost the other side.
+    const int remaining=reduction-(base-reduced);
+    slower=sign*std::min(40,base+remaining);
+  }
+  for (int i=0;i<4;i++) {
+    const int side=WHEEL_ON_LEFT[i]?left:right;
+    const int command=wheelDirection[i]*side;
+    int us=0;
+    if (tested) {
+      us=carPulseFor(carPulses,i,side);
+    } else if (command!=0) {
+      us=wheelNeutral[i]+command*WHEEL_MAX_OFFSET_US/100;
+      if (wheelLow[i]) {
+        const int span=command<0?wheelNeutral[i]-wheelLow[i]:wheelHigh[i]-wheelNeutral[i];
+        us=wheelNeutral[i]+(command*span)/40;
+      } else if (useMeasuredWheelPulses) {
+        us=command<0 ? constrain(us,WHEEL_PULSE_MIN_US,WHEEL_MEASURED_LOW_US)
+                     : constrain(us,WHEEL_MEASURED_HIGH_US,WHEEL_PULSE_MAX_US);
+      }
+      us=constrain(us,WHEEL_PULSE_MIN_US,WHEEL_PULSE_MAX_US);
+    }
+    uint16_t ticks=4096; // PCA9685 FULL_OFF for stop or an unverified direction.
+    if (us!=0) {
+      const int divisor=pwm.readPrescale()+1;
+      ticks=(us*25+divisor/2)/divisor;
+    }
+    if (pwm.setPWM(WHEEL_CH[i],0,ticks)!=0) { disarm();pcaReady=false;return false; }
+  }
+  return true;
+}
+void error(int code,const char* message) {
+  server.send(code,"application/json",String("{\"error\":\"")+message+"\"}");
+}
+void reply() {
+  safetyTick();
+  String json;
+  { MotorLock lock;
+  wifi_ps_type_t ps=WIFI_PS_NONE;
+  bool psKnown=esp_wifi_get_ps(&ps)==ESP_OK;
+  const esp_reset_reason_t resetReason=esp_reset_reason();
+  json="{\"version\":65,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
+    ",\"httpListening\":"+String(server.listening()?"true":"false")+
+    ",\"uptimeMs\":"+String(millis())+",\"rssi\":"+String(WiFi.RSSI())+
+    ",\"resetReason\":"+String(int(resetReason))+
+    ",\"brownoutReset\":"+String(resetReason==ESP_RST_BROWNOUT?"true":"false")+
+    ",\"armed\":"+String(armed?"true":"false")+
+    ",\"mode\":\""+String(armed?(crawlArmed?"crawl":carArmed?"car":"wheels"):"none")+"\""+
+    ",\"carReady\":"+String(carDriveReady()?"true":"false")+
+    ",\"carTestedPulses\":"+String(carTestedPulses?"true":"false")+
+    ",\"carCenteredJoints\":"+String(carArmed?carCenterChannel:0)+
+    ",\"carPoseStep\":"+String(carArmed?carPoseStep:0)+
+    ",\"calibrated\":"+String(wheelsCalibrated?"true":"false")+
+    ",\"pca\":"+String(pcaReady?"true":"false")+
+    ",\"mpu\":"+String(mpuPresent?"true":"false")+
+    ",\"ip\":\""+WiFi.localIP().toString()+"\",\"lease\":\""+lease+
+    "\",\"throttle\":"+String(throttle)+",\"steer\":"+String(steer)+"}"; }
+  server.sendHeader("Cache-Control","no-store"); server.send(200,"application/json",json);
+}
+bool integerArg(const char* key,int &out,int low,int high) {
+  if (!server.hasArg(key)) return false;
+  String s=server.arg(key); if (!s.length() || s.length()>8) return false;
+  char* end=nullptr; long v=strtol(s.c_str(),&end,10);
+  if (*end || v<low || v>high) return false;
+  out=int(v); return true;
+}
+#include "CalibrationRoutes.h"
+void setupRoutes() {
+  setupCalibrationRoutes();
+  server.on("/",HTTP_GET,[]{server.sendHeader("Cache-Control","no-store");server.send_P(200,"text/html; charset=utf-8",PAGE);});
+  server.on("/api/status",HTTP_GET,reply);
+  server.on("/api/arm",HTTP_POST,[]{
+    safetyTick();
+    const String mode=server.arg("mode");
+    const bool crawl=mode=="crawl",car=mode=="car";
+    if (mode.length() && !crawl && !car && mode!="wheels") {error(400,"Invalid control mode");return;}
+    if ((crawl || car) && server.arg("ready")!="yes") {error(400,"Secure the horns and clear space before arming the legs");return;}
+    int result=0;
+    { MotorLock lock;
+    if (!crawl && !car && !wheelsCalibrated) result=423;
+    else if (armed || calibrationLease.length()) result=409;
+    else if (!pcaReady || updating || WiFi.status()!=WL_CONNECTED) result=503;
+    else {
+    lease=String(esp_random(),HEX)+String(esp_random(),HEX);
+    throttle=steer=0; sequence=0;lastCommand=millis();armed=true;
+    crawlArmed=crawl;
+    carArmed=car;
+    carTestedPulses=car&&server.arg("testPulses")!="no";
+    if (!(crawl?startCrawl():car?startCar():applyDrive(0))) result=503;
+    } }
+    if (result==423) {error(result,"Wheel calibration required");return;}
+    if (result) {error(result,"Already armed or PCA unavailable");return;} reply();
+  });
+  server.on("/api/disarm",HTTP_POST,[]{disarmBecause("http_disarm");reply();});
+  // STOP invalidates the lease, so queued commands cannot restart motion.
+  server.on("/api/stop",HTTP_POST,[]{disarmBecause(requestStopReason());reply();});
+  server.on("/api/drive",HTTP_POST,[]{
+    safetyTick(); int t,s,n,trim=15,height=0,crawlTrim=0;
+    const bool hasCrawlTrim=server.hasArg("crawlTrim");
+    if (!integerArg("t",t,-40,40)||!integerArg("s",s,-40,40)||
+        (server.hasArg("trim")&&!integerArg("trim",trim,-50,50))||
+        (server.hasArg("height")&&(!integerArg("height",height,-1,1)||height==0||t!=0||s!=0))||
+        !integerArg("seq",n,1,9999999)) {disarm();error(400,"Invalid command");return;}
+    const int crawlTrimLimit=t<0?CRAWL_MAX_BACKWARD_TRIM:CRAWL_MAX_FORWARD_TRIM;
+    if(hasCrawlTrim&&!integerArg("crawlTrim",crawlTrim,-crawlTrimLimit,crawlTrimLimit)){
+      disarm();error(400,"Invalid crawl trim");return;
+    }
+    int result=0;
+    { MotorLock lock;
+    safetyTick();
+    if (!armed || server.arg("lease")!=lease) result=403;
+    else if (uint32_t(n)<=sequence) result=409;
+    else if (height && (!carArmed || !carDriveReady() || throttle!=0 || steer!=0)) result=409;
+    else {
+    sequence=n;lastCommand=millis();
+    if (height) {
+      if (height!=carHeightLevel) {
+        const int offset=height>0?CAR_HIGH_HEIGHT_OFFSET_DEG:CAR_LOW_HEIGHT_OFFSET_DEG;
+        if (!writeCarLift(offset)) result=503;
+        else {
+          carHeightLevel=height;
+          carHeightAt=millis();
+        }
+      }
+    } else if (carArmed && (!carDriveReady() || (!wheelsCalibrated&&!carTestedPulses))) {
+      throttle=steer=0;
+    } else {
+      throttle=t;steer=s;
+      if(crawlArmed) crawlStraightTrim=hasCrawlTrim?crawlTrim:(t<0?CRAWL_BACKWARD_TRIM:CRAWL_FORWARD_TRIM);
+      if (!(crawlArmed?crawlTick(lastCommand):applyDrive(trim))) result=503;
+    }
+    } }
+    if (result) {error(result,"Disarmed, stale command or PCA unavailable");return;} reply();
+  });
+  server.onNotFound([]{error(404,"Not found or wrong HTTP method");});
+}
+void networkTick() {
+  bool connected=WiFi.status()==WL_CONNECTED && uint32_t(WiFi.localIP())!=0;
+  if (services && (!connected || WiFi.localIP()!=serviceIP || !server.listening())) {
+    disarmBecause("network_changed");server.stop();ArduinoOTA.end();services=false;
+    Serial.println("Network changed; HTTP/OTA stopped and motion disarmed");
+  }
+  if (connected && !services && (!lastServiceTry || uint32_t(millis()-lastServiceTry)>=2000)) {
+    lastServiceTry=millis();
+    serviceIP=WiFi.localIP();
+    ArduinoOTA.begin(); // owns MDNS.begin + _arduino._tcp advertisement
+    MDNS.addService("http","tcp",80);
+    server.begin();services=server.listening();
+    if(!services){ArduinoOTA.end();Serial.println("HTTP bind failed; retrying services in 2 seconds");return;}
+    Serial.printf("IP %s | gateway %s | RSSI %d dBm\n",serviceIP.toString().c_str(),
+      WiFi.gatewayIP().toString().c_str(),WiFi.RSSI());
+    Serial.printf("HTTP listening: http://%s/ | http://TRAX.local/\n",serviceIP.toString().c_str());
+    Serial.println("OTA initialization requested: TRAX, UDP 3232. Client reachability not yet verified.");
+    const esp_partition_t* next=esp_ota_get_next_update_partition(nullptr);
+    Serial.printf("OTA next slot: %s, %u bytes\n",next?next->label:"NONE",next?unsigned(next->size):0);
+  }
+  if (!connected && uint32_t(millis()-lastWiFiTry)>=15000) {
+    lastWiFiTry=millis(); WiFi.reconnect();
+    Serial.printf("WiFi retry, status=%d\n",int(WiFi.status()));
+  }
+  if (uint32_t(millis()-lastLog)>=10000) {
+    MotorLock lock;
+    lastLog=millis(); Serial.printf("WiFi=%d IP=%s PCA=%s MPU ACK=%s armed=%d calibrated=%d\n",
+      int(WiFi.status()),WiFi.localIP().toString().c_str(),pcaReady?"ready":"missing",
+      mpuPresent?"yes":"no",armed,wheelsCalibrated);
+  }
+}
+void setup() {
+  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v65");
+  motorMutex=xSemaphoreCreateRecursiveMutex();
+  if (!motorMutex) {Serial.println("Fatal: safety mutex allocation failed");while(true)delay(1000);}
+  Wire.begin(13,14,100000);Wire.setTimeOut(10);probeBus();
+  loadWheelCalibration();
+  // Separate watchdog task: slow HTTP clients must not delay a motor stop.
+  if (xTaskCreate([](void*){for(;;){safetyTick();vTaskDelay(pdMS_TO_TICKS(10));}},
+      "motorSafety",3072,nullptr,3,nullptr)!=pdPASS) {
+    Serial.println("Fatal: safety task allocation failed");while(true)delay(1000);
+  }
+  setupRoutes();
+  ArduinoOTA.setHostname("TRAX");ArduinoOTA.setPort(3232);
+  ArduinoOTA.setPassword(OTA_PASS);ArduinoOTA.setMdnsEnabled(true);
+  ArduinoOTA.onStart([]{{MotorLock lock;updating=true;disarmBecause("ota_start");}Serial.println("OTA starting, outputs OFF");});
+  ArduinoOTA.onEnd([]{Serial.println("OTA complete");});
+  ArduinoOTA.onError([](ota_error_t e){{MotorLock lock;updating=false;disarm();}Serial.printf("OTA error %u\n",e);});
+  WiFi.onEvent([](arduino_event_id_t event,arduino_event_info_t info){
+    if(event==ARDUINO_EVENT_WIFI_STA_DISCONNECTED)
+      Serial.printf("WiFi disconnected: reason=%u; reconnect enabled\n",info.wifi_sta_disconnected.reason);
+    if(event==ARDUINO_EVENT_WIFI_STA_GOT_IP)Serial.println("WiFi DHCP address acquired");
+  });
+  WiFi.persistent(false);WiFi.setHostname("TRAX");WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false); // Keep packet reception awake for short control deadlines.
+  WiFi.setAutoReconnect(true);WiFi.begin(WIFI_SSID,WIFI_PASS);
+  lastWiFiTry=millis(); Serial.println("WiFi connecting asynchronously; all outputs OFF");
+}
+void loop() {
+  safetyTick();networkTick();
+  if (services) {ArduinoOTA.handle();safetyTick();server.handleClient();}
+  safetyTick();
+  if (uint32_t(millis()-lastProbe)>=3000) {
+    MotorLock lock;
+    lastProbe=millis();if (!updating) probeBus();
+  }
+  delay(1);
+}

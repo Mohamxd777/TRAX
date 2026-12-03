@@ -1,0 +1,15 @@
+/work/
+/outputs/*
+!/outputs/Build.ps1
+!/outputs/SG90_WiFi_Test/
+!/outputs/TRAX_HTTP_Starter/
+!/outputs/tests/
+!/outputs/wheel-test-results.md
+**/Secrets.h
+**/__pycache__/
+*.bin
+*.elf
+*.exe
+*.map
+.env
+.env.*

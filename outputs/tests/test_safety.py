@@ -1,0 +1,627 @@
+from pathlib import Path
+import subprocess
+
+root=Path(__file__).resolve().parents[2]
+source=(root/'outputs/TRAX_HTTP_Starter/TRAX_HTTP_Starter.ino').read_text(encoding='utf-8-sig')
+def function(name):
+    import re
+    m=re.search(r'^(?:bool|void) '+name+r'\([^\n]*\) \{',source,re.M)
+    start=m.start(); pos=source.index('{',start); level=1; end=pos+1
+    while level:
+        if source[end]=='{':level+=1
+        if source[end]=='}':level-=1
+        end+=1
+    return source[start:end]
+
+prefix=r'''
+#include <cassert>
+#include <cstdint>
+#include <string>
+#include <vector>
+#include <cstdlib>
+#include <iostream>
+#include <algorithm>
+#include <map>
+#include <functional>
+#include <cstring>
+using String=std::string;
+template<class T> T constrain(T v,T a,T b){return std::clamp(v,a,b);}
+uint32_t now=0; uint32_t millis(){return now;}
+struct MotorLock {};
+struct Preferences {
+ bool failWrite=false;std::vector<unsigned char> bytes,carBytes;
+ bool begin(const char*,bool){return true;}
+ std::vector<unsigned char>& stored(const char* key){return std::strcmp(key,"car-pulses")==0?carBytes:bytes;}
+ size_t getBytesLength(const char* key){return stored(key).size();}
+ size_t getBytes(const char* key,void* out,size_t n){auto& data=stored(key);if(n!=data.size())return 0;memcpy(out,data.data(),n);return n;}
+ size_t putBytes(const char* key,const void* data,size_t n){if(failWrite)return 0;stored(key).assign((const unsigned char*)data,(const unsigned char*)data+n);return n;}
+};
+struct { void println(const char*){} template<class...T>void printf(const char*,T...){} } Serial;
+constexpr int WL_CONNECTED=3;
+struct {int connection=3; int status(){return connection;}} WiFi;
+struct {bool found=false,fail=false;int address=0,off=0,reg=0;std::vector<int>tx;std::map<int,int>regs{{0,0x20},{1,4},{0xFE,121}};
+ void beginTransmission(int a){address=a;tx.clear();}
+ void write(int v){tx.push_back(v);if(tx.size()==5&&tx[0]==0xFA&&v==0x10)off++;}
+ int endTransmission(bool=true){if(fail||!found)return 1;if(!tx.empty())reg=tx[0];
+   for(size_t i=1;i<tx.size();i++){regs[reg+int(i)-1]=tx[i];if(reg==0xFA)for(int ch=0;ch<16;ch++)regs[6+4*ch+int(i)-1]=tx[i];}return 0;}
+ int requestFrom(uint8_t,uint8_t){return found&&!fail?1:0;}int read(){return regs[reg];}
+ void setChannel(int ch,int on,int tick){regs[6+4*ch]=on&255;regs[7+4*ch]=on>>8;regs[8+4*ch]=tick&255;regs[9+4*ch]=tick>>8;}
+} Wire;
+struct {bool beginOK=true;int begins=0;bool writeFail=false;std::vector<int> channels,ticks;
+ bool begin(){begins++;return beginOK;}void setPWMFreq(int){}int readPrescale(){return 121;}
+ int setPWM(int ch,int on,int tick){channels.push_back(ch);ticks.push_back(tick);if(!writeFail)Wire.setChannel(ch,on,tick);return writeFail?1:0;}} pwm;
+constexpr uint32_t COMMAND_TIMEOUT_MS=600;
+constexpr uint32_t CRAWL_UPDATE_MS=30;
+constexpr uint32_t CAR_POSE_STEP_MS=240;
+constexpr uint8_t CAR_POSE_STEPS=12;
+constexpr int CAR_LOW_HEIGHT_OFFSET_DEG=-24;
+constexpr uint32_t CAR_HEIGHT_SETTLE_MS=500;
+bool pcaReady=false,mpuPresent=false,armed=false,updating=false;
+bool crawlArmed=false,crawlMoving=false;
+int crawlStraightTrim=0;
+bool carArmed=false,carReady=false;
+bool carTestedPulses=false;
+uint8_t carPoseStep=0;
+uint8_t carCenterChannel=0;
+uint32_t carPoseAt=0;
+int carHeightLevel=0;
+uint32_t carHeightAt=0;
+uint32_t crawlPoseAt=0;
+int legPrescale=0;
+int throttle=0,steer=0;uint32_t lastCommand=0,sequence=0;String lease;
+constexpr int HTTP_GET=0,HTTP_POST=1,HEX=16; const char* PAGE="dashboard";
+unsigned esp_random(){static unsigned i=100;return ++i;}
+struct Server {std::map<std::string,std::function<void()>> routes;std::map<std::string,String> args;int code=0;
+ void on(const char*p,int method,std::function<void()> fn){routes[std::to_string(method)+p]=fn;}
+ void onNotFound(std::function<void()>fn){routes["fallback"]=fn;}
+ void send_P(int c,const char*,const char*){code=c;}
+ void sendHeader(const char*,const char*){}
+ void send(int c,const char*,const String&){code=c;}
+ bool hasArg(const char*k){return args.count(k);}String arg(const char*k){return args[k];}
+ void call(const char*p,int method=HTTP_POST){auto k=std::to_string(method)+p;code=0;routes[routes.count(k)?k:"fallback"]();}
+} server;
+void reply(){server.code=200;}void error(int c,const char*){server.code=c;}
+'''
+tests=r'''
+int main(){
+ loadWheelCalibration();
+ const auto ticksAt=[](int us){return (us*25+61)/122;};
+ pcaReady=true;armed=false;throttle=20;assert(!applyDrive(0));assert(pwm.channels.empty());
+ armed=true;lease="old";lastCommand=100;now=699;safetyTick();assert(armed);
+ now=700;safetyTick();assert(!armed&&lease.empty()&&throttle==0&&Wire.off>0);
+ armed=true;lastCommand=UINT32_MAX-100;now=499;safetyTick();assert(!armed);
+ armed=true;lastCommand=now;WiFi.connection=0;safetyTick();assert(!armed);WiFi.connection=3;
+ armed=true;updating=true;safetyTick();assert(!armed);updating=false;
+ pcaReady=false;Wire.found=false;probeBus();assert(!pcaReady&&!mpuPresent);
+ Wire.found=true;probeBus();assert(pcaReady&&pwm.begins==1);probeBus();assert(pwm.begins==1);
+ armed=true;lease="lease";Wire.found=false;probeBus();assert(!armed&&!pcaReady&&lease.empty());
+ Wire.found=true;probeBus();assert(pcaReady&&pwm.begins==2);
+ armed=true;throttle=40;steer=40;
+ if(WHEELS_CALIBRATED){assert(applyDrive(0));assert(pwm.channels.size()==4);
+   for(auto ch:pwm.channels)assert(ch>=8&&ch<=11);
+   assert(pwm.ticks[0]==ticksAt(WHEEL_DRIVE_REFERENCE_US-40)&&pwm.ticks[1]==pwm.ticks[0]);
+   assert(pwm.ticks[2]==4096&&pwm.ticks[3]==4096);
+   throttle=5;steer=0;assert(applyDrive(0));
+   assert(pwm.ticks[4]==ticksAt(WHEEL_MEASURED_LOW_US)&&pwm.ticks[5]==pwm.ticks[4]);
+   assert(pwm.ticks[6]==ticksAt(WHEEL_MEASURED_HIGH_US)&&pwm.ticks[7]==pwm.ticks[6]);
+   throttle=-5;assert(applyDrive(0));
+   assert(pwm.ticks[8]==ticksAt(WHEEL_MEASURED_HIGH_US)&&pwm.ticks[9]==pwm.ticks[8]);
+   assert(pwm.ticks[10]==ticksAt(WHEEL_MEASURED_LOW_US)&&pwm.ticks[11]==pwm.ticks[10]);
+   pwm.writeFail=true;assert(!applyDrive(0));assert(!armed&&!pcaReady);
+ }else{assert(!applyDrive(0));assert(pwm.channels.empty());}
+ pwm.writeFail=false;pcaReady=true;Wire.found=true;disarm();setupRoutes();
+ server.call("/api/arm",HTTP_GET);assert(server.code==404&&!armed);
+ server.call("/api/arm");
+ if(!WHEELS_CALIBRATED){assert(server.code==423&&!armed);}
+ else{
+   assert(server.code==200&&armed);String oldLease=lease;
+   server.args={{"t","20"},{"s","0"},{"seq","1"},{"lease",lease}};
+   server.call("/api/drive");assert(server.code==200&&throttle==20);
+   server.call("/api/drive");assert(server.code==409);
+   server.args["seq"]="2";server.args["t"]="bad";server.call("/api/drive");assert(server.code==400&&!armed);
+   server.call("/api/arm");server.args={{"t","20"},{"s","0"},{"seq","1"},{"lease",lease}};
+   oldLease=lease;server.call("/api/stop");assert(server.code==200&&!armed);
+   server.call("/api/drive");assert(server.code==403&&!armed);
+   server.call("/api/arm");assert(lease!=oldLease);
+   server.args["lease"]=lease;now+=600;server.call("/api/drive");assert(server.code==403&&!armed);
+ }
+ disarm();pcaReady=true;
+ const bool savedCalibration=wheelsCalibrated;wheelsCalibrated=false;
+ int angles[8],reverseAngles[8];
+ CrawlGait forward,reverse,rightTurn,leftTurn;
+ constexpr int stanceAngles[4]={105,75,105,75};
+ forward.pose(0,0,0,angles);
+ const int stanceYaw[4]={90,102,90,90};
+ for(int leg=0;leg<4;leg++)assert(angles[leg]==stanceYaw[leg]&&angles[4+leg]==stanceAngles[leg]);
+ forward.pose(30,40,0,angles);
+ assert(fabsf(forward.forward-0.09f)<0.00001f&&fabsf(forward.phase-0.003375f)<0.00001f);
+ forward=CrawlGait{};
+ bool lifted[4]={};
+ for(int frame=0;frame<160;frame++){
+   forward.pose(30,40,0,angles);reverse.pose(30,-40,0,reverseAngles);
+   int swingCount=0;
+   for(int leg=0;leg<4;leg++){
+     assert(abs(angles[leg]-stanceYaw[leg])<=50);
+     assert(angles[leg]+reverseAngles[leg]==2*stanceYaw[leg]);
+     assert(angles[4+leg]==reverseAngles[4+leg]);
+     const int lift=angles[4+leg]-stanceAngles[leg];
+     assert(abs(lift)<=(leg==1?60:45)&&lift*(leg%2?1:-1)>=0);
+     if(lift){lifted[leg]=true;swingCount++;}
+   }
+   assert(swingCount<=1);
+ }
+ for(bool moved:lifted)assert(moved);
+ constexpr float swingStart[4]={0.25f,0.0f,0.75f,0.5f};
+ for(int command:{40,-40}){
+   for(int leg=0;leg<4;leg++){
+     CrawlGait stepGait;
+     stepGait.forward=CrawlGait::normalizedInput(command);
+     const auto sample=[&](float progress){
+       stepGait.phase=swingStart[leg]+0.25f*progress;
+       stepGait.pose(0,command,0,angles);
+       return angles[leg];
+     };
+     const int initialYaw=sample(0.0f);
+     assert(angles[leg+4]==stanceAngles[leg]);
+     assert(sample(0.15f)==initialYaw);
+     assert(abs(angles[leg+4]-stanceAngles[leg])>=20);
+     const int midYaw=sample(0.5f);
+     assert(midYaw==stanceYaw[leg]&&abs(angles[leg+4]-stanceAngles[leg])==(leg==1?60:45));
+     const int finalYaw=sample(0.85f);
+     assert(abs(angles[leg+4]-stanceAngles[leg])>=20);
+     assert(sample(0.99f)==finalYaw&&abs(angles[leg+4]-stanceAngles[leg])<=2);
+     assert(initialYaw+finalYaw==2*midYaw&&abs(finalYaw-initialYaw)==100);
+   }
+ }
+ for(int command:{40,-40}){
+   CrawlGait baseline,trimmed,turning,turningTrimmed;
+   int baseAngles[8],trimAngles[8],turnAngles[8],turnTrimAngles[8];
+   bool shortened=false;
+   for(int frame=0;frame<36;frame++){
+     baseline.pose(30,command,0,baseAngles);
+     trimmed.pose(30,command,0,trimAngles,command>0?CRAWL_FORWARD_TRIM:CRAWL_BACKWARD_TRIM);
+     assert(baseline.phase==trimmed.phase);
+     for(int ch=0;ch<8;ch++){
+       if(ch<2){
+         const int baseOffset=abs(baseAngles[ch]-stanceYaw[ch]);
+         const int trimOffset=abs(trimAngles[ch]-stanceYaw[ch]);
+         assert(trimOffset<=baseOffset);
+         shortened|=trimOffset<baseOffset;
+       }else assert(baseAngles[ch]==trimAngles[ch]);
+     }
+     turning.pose(30,command,20,turnAngles);
+     turningTrimmed.pose(30,command,20,turnTrimAngles,-CRAWL_MAX_BACKWARD_TRIM);
+     assert(std::equal(turnAngles,turnAngles+8,turnTrimAngles));
+   }
+   assert(shortened);
+ }
+ rightTurn.pose(0,0,0,angles);leftTurn.pose(0,0,0,angles);
+ rightTurn.pose(30,0,40,angles);leftTurn.pose(30,0,-40,angles);
+ assert(rightTurn.reverseSwing&&!leftTurn.reverseSwing);
+ assert(fabsf(rightTurn.phase-leftTurn.phase-0.25f)<0.00001f);
+ server.args={{"mode","crawl"}};pwm.channels.clear();pwm.ticks.clear();
+ server.call("/api/arm");assert(server.code==400&&!armed&&pwm.channels.empty());
+ server.args["ready"]="yes";server.call("/api/arm");
+ assert(server.code==200&&armed&&crawlArmed&&pwm.channels.size()==8);
+ for (int i=0;i<8;i++){
+   const int angle=i<4?stanceYaw[i]:stanceAngles[i-4];
+   assert(pwm.channels[i]==i&&pwm.ticks[i]==(legAnglePulseUs(angle)*25+61)/122);
+ }
+ server.args={{"t","20"},{"s","0"},{"seq","1"},{"lease",lease}};
+ const auto commandAt=now;
+ server.call("/api/drive");assert(server.code==200&&throttle==20&&crawlStraightTrim==CRAWL_FORWARD_TRIM);
+ assert(now==commandAt&&crawlMoving&&pwm.channels.size()==16);
+ assert(pwm.ticks[9]==(legAnglePulseUs(stanceYaw[1])*25+61)/122);
+ server.call("/api/drive");assert(server.code==409);
+ for(int i=0;i<16;i++){now+=30;safetyTick();}
+ assert(crawlMoving&&pwm.channels.size()>8);
+ assert(std::any_of(pwm.ticks.end()-8,pwm.ticks.end()-4,[](int tick){return tick!=307;}));
+ for(int ch:pwm.channels)assert(ch>=0&&ch<8);
+ for(int ch=8;ch<12;ch++)assert(readPCAWord(0x08+4*ch)==4096);
+ now=lastCommand+COMMAND_TIMEOUT_MS;safetyTick();assert(!armed&&!crawlArmed&&lease.empty());
+ server.args["seq"]="2";server.call("/api/drive");assert(server.code==403);
+ for(int ch=0;ch<16;ch++)assert(readPCAWord(0x08+4*ch)==4096);
+ server.args={{"mode","crawl"},{"ready","yes"}};server.call("/api/arm");assert(server.code==200);
+ server.args={{"t","-20"},{"s","0"},{"seq","1"},{"lease",lease}};server.call("/api/drive");
+ assert(server.code==200&&crawlStraightTrim==CRAWL_BACKWARD_TRIM);
+ server.args["crawlTrim"]="-8";server.args["seq"]="2";server.call("/api/drive");
+ assert(server.code==200&&crawlStraightTrim==-8);
+ pwm.writeFail=true;now+=30;safetyTick();assert(!armed&&!crawlArmed&&!pcaReady);
+ pwm.writeFail=false;probeBus();assert(pcaReady);
+ server.args={{"mode","car"}};pwm.channels.clear();pwm.ticks.clear();
+ server.call("/api/arm");assert(server.code==400&&!armed&&pwm.channels.empty());
+ const int poseChannels[12]={4,5,6,7,2,3,0,1,4,5,6,7};
+ const int poseAngles[12]={66,114,66,114,135,43,140,57,90,90,90,90};
+ for (bool calibrated:{false,true}) {
+   wheelsCalibrated=calibrated;
+   pwm.channels.clear();pwm.ticks.clear();
+   server.args={{"mode","car"},{"ready","yes"},{"testPulses","no"}};server.call("/api/arm");
+   assert(server.code==200&&armed&&carArmed&&!carReady&&pwm.channels.empty());
+   for(int channel=0;channel<8;channel++){
+     now+=CAR_POSE_STEP_MS-1;safetyTick();
+     assert(pwm.channels.size()==unsigned(channel)&&!carReady);
+     now++;lastCommand=now;safetyTick();
+     assert(pwm.channels.size()==unsigned(channel+1)&&pwm.channels.back()==channel);
+     assert(pwm.ticks.back()==ticksAt(LEG_CENTER_US));
+   }
+   for(int step=0;step<CAR_POSE_STEPS;step++){
+     now+=CAR_POSE_STEP_MS-1;safetyTick();
+     assert(!carReady&&pwm.channels.size()==unsigned(8+step));
+     now++;safetyTick();
+     assert(!carReady&&pwm.channels.size()==unsigned(9+step));
+     assert(pwm.channels.back()==poseChannels[step]&&pwm.ticks.back()==ticksAt(legAnglePulseUs(poseAngles[step])));
+     server.args={{"t","20"},{"s","0"},{"seq",std::to_string(step+1)},{"lease",lease}};
+     server.call("/api/drive");assert(server.code==200&&throttle==0&&steer==0);
+     for(int ch=8;ch<12;ch++)assert(readPCAWord(0x08+4*ch)==4096);
+   }
+   now+=CAR_POSE_STEP_MS;safetyTick();assert(carReady);
+   server.args["seq"]="13";server.call("/api/drive");assert(server.code==200);
+   if(calibrated){
+     assert(throttle==20&&pwm.channels.size()==24);
+     assert(pwm.channels[20]==8&&pwm.ticks[20]==ticksAt(WHEEL_DRIVE_REFERENCE_US-17));
+     assert(pwm.channels[22]==10&&pwm.ticks[22]==ticksAt(WHEEL_DRIVE_REFERENCE_US+20));
+     server.args["seq"]="14";server.args["t"]="0";server.args["s"]="20";
+     server.call("/api/drive");assert(server.code==200&&steer==20);
+     for(int i=24;i<28;i++)assert(pwm.ticks[i]==ticksAt(WHEEL_DRIVE_REFERENCE_US-20));
+     server.args["seq"]="15";server.args["s"]="-20";
+     server.call("/api/drive");assert(server.code==200&&steer==-20);
+     for(int i=28;i<32;i++)assert(pwm.ticks[i]==ticksAt(WHEEL_DRIVE_REFERENCE_US+20));
+     server.args["seq"]="16";server.args["s"]="0";server.args["t"]="-20";
+     server.call("/api/drive");assert(server.code==200&&throttle==-20);
+     assert(pwm.ticks[32]==ticksAt(WHEEL_DRIVE_REFERENCE_US+17));
+     assert(pwm.ticks[34]==ticksAt(WHEEL_DRIVE_REFERENCE_US-20));
+     server.args["seq"]="17";server.args["t"]="0";
+     server.call("/api/drive");assert(server.code==200&&armed&&carReady);
+     for(int i=36;i<40;i++)assert(pwm.ticks[i]==4096);
+     server.args["seq"]="18";server.args["t"]="20";server.args["trim"]="-30";
+     server.call("/api/drive");assert(server.code==200);
+     assert(pwm.ticks[40]==ticksAt(WHEEL_DRIVE_REFERENCE_US-20));
+     assert(pwm.ticks[42]==ticksAt(WHEEL_DRIVE_REFERENCE_US+14));
+     if(useMeasuredWheelPulses){
+       server.args["seq"]="19";server.args["t"]="5";server.args["trim"]="50";
+       server.call("/api/drive");assert(server.code==200);
+       assert(pwm.ticks[44]==ticksAt(WHEEL_MEASURED_LOW_US));
+       assert(pwm.ticks[46]==ticksAt(WHEEL_MEASURED_HIGH_US+5));
+     }
+   } else {
+     assert(throttle==0&&pwm.channels.size()==20);
+   }
+   server.args={{"t","0"},{"s","0"},{"seq","20"},{"lease",lease},{"height","1"}};
+   if (calibrated) {
+     const auto writes=pwm.channels.size();
+     server.call("/api/drive");assert(server.code==409&&pwm.channels.size()==writes);
+     server.args.erase("height");
+     server.call("/api/drive");assert(server.code==200&&throttle==0);
+     server.args["seq"]="21";server.args["height"]="1";
+   }
+   for (int height:{1,-1}) {
+     const auto writes=pwm.channels.size();
+     server.args["height"]=std::to_string(height);
+     server.call("/api/drive");assert(server.code==200&&carHeightLevel==height&&!carDriveReady());
+     assert(pwm.channels.size()==writes+4);
+     for(int leg=0;leg<4;leg++){
+       assert(pwm.channels[writes+leg]==leg+4);
+       const int offset=height>0?60:-24;
+       assert(pwm.ticks[writes+leg]==ticksAt(legAnglePulseUs(90+(leg%2?-1:1)*offset)));
+       assert(readPCAWord(0x08+4*(leg+8))==4096);
+     }
+     server.args.erase("height");server.args["t"]="20";server.args["seq"]="22";
+     if (height==1) {
+       server.call("/api/drive");assert(server.code==200&&throttle==0&&pwm.channels.size()==writes+4);
+     }
+     now+=CAR_HEIGHT_SETTLE_MS;
+     assert(carDriveReady());
+     server.args["t"]="0";server.args["seq"]="23";
+   }
+   server.call("/api/stop");assert(server.code==200&&!armed&&!carArmed&&!carReady);
+   for(int ch=0;ch<16;ch++)assert(readPCAWord(0x08+4*ch)==4096);
+ }
+ wheelsCalibrated=false;
+ server.args={{"mode","car"},{"ready","yes"}};
+ server.call("/api/arm");assert(server.code==200&&carArmed&&carTestedPulses);
+ carReady=true;carCenterChannel=8;
+ server.args={{"t","5"},{"s","0"},{"seq","1"},{"lease",lease},{"trim","50"}};
+ server.call("/api/drive");assert(server.code==200);
+ assert(readPCAWord(0x08+4*8)==ticksAt(2399)&&readPCAWord(0x08+4*9)==ticksAt(2399));
+ assert(readPCAWord(0x08+4*10)==ticksAt(544)&&readPCAWord(0x08+4*11)==ticksAt(1300));
+ server.args["t"]="-40";server.args["seq"]="2";
+ server.call("/api/drive");assert(server.code==200);
+ assert(readPCAWord(0x08+4*8)==ticksAt(1300)&&readPCAWord(0x08+4*9)==ticksAt(1300));
+ assert(readPCAWord(0x08+4*10)==ticksAt(1900)&&readPCAWord(0x08+4*11)==4096);
+ server.args["t"]="0";server.args["seq"]="3";
+ server.call("/api/drive");assert(server.code==200);
+ for(int ch=8;ch<12;ch++)assert(readPCAWord(0x08+4*ch)==4096);
+ server.call("/api/stop");assert(!carTestedPulses);
+ server.args={{"mode","car"},{"ready","yes"}};server.call("/api/arm");assert(server.code==200);
+ now+=CAR_POSE_STEP_MS;safetyTick();assert(carCenterChannel==1&&!carReady);
+ const auto poseWrites=pwm.channels.size();
+ now=lastCommand+COMMAND_TIMEOUT_MS;safetyTick();
+ assert(!armed&&!carReady&&pwm.channels.size()==poseWrites);
+ wheelsCalibrated=savedCalibration;
+ server.args.clear();server.call("/api/cal/start");assert(server.code==400);
+ server.args={{"raised","yes"}};server.call("/api/cal/start");assert(server.code==200&&calibrationLease.length());
+ assert(!armed&&!calibrationPulse);server.call("/api/arm");assert(server.code==409||server.code==423);
+ String token=calibrationLease;server.args={{"session",token},{"wheel","0"},{"neutral","1500"},{"dir","-1"},{"seq","1"},{"mode","neutral"}};
+ pwm.channels.clear();server.call("/api/cal/test");assert(server.code==200&&calibrationPulse&&pwm.channels.size()==1&&pwm.channels[0]==8);
+ assert(calAudit.channel==8&&calAudit.startOff==calAudit.expectedOffTicks&&calAudit.startOn==0&&calAudit.prescale==121);
+ now+=1999;safetyTick();assert(calibrationPulse);now++;int offBefore=Wire.off;safetyTick();assert(!calibrationPulse&&Wire.off>offBefore&&calibrationLease==token);
+ assert(calAudit.elapsedMs==2000&&std::string(calAudit.endedBy)=="timer"&&readPCAWord(0x08+4*8)==4096);
+ server.call("/api/cal/test");assert(server.code==409&&!calibrationPulse);
+ server.args["seq"]="2";server.args["neutral"]="2100";server.call("/api/cal/test");assert(server.code==400);
+ server.args={{"session",token},{"wheel","0"},{"neutral","1500"},{"dir","-1"},{"stopped","yes"},{"forward","yes"}};
+ server.call("/api/cal/save");assert(server.code==409&&calibrationMask==0);
+ server.args={{"session",token},{"wheel","0"},{"neutral","1500"},{"dir","-1"},{"seq","2"},{"mode","forward"},{"strength","100"}};
+ server.call("/api/cal/test");assert(server.code==200&&pwm.channels.back()==8&&pwm.ticks.back()>=286&&pwm.ticks.back()<=288);
+ server.args["strength"]="200";server.args["seq"]="3";server.call("/api/cal/test");assert(server.code==400);
+ server.call("/api/stop");server.args={{"session",token},{"wheel","0"},{"neutral","1500"},{"dir","-1"},{"seq","3"},{"mode","neutral"}};
+ assert(std::string(calAudit.endedBy)=="http_stop");
+ server.call("/api/cal/test");assert(server.code==403&&!calibrationPulse);
+ server.args={{"raised","yes"}};server.call("/api/cal/start");token=calibrationLease;
+ server.args={{"session",token},{"wheel","0"},{"neutral","1500"},{"dir","-1"},{"seq","1"},
+              {"mode","forward"},{"hold","yes"},{"strength","100"}};
+ const auto heldTest=server.args;
+ server.call("/api/cal/test");assert(server.code==200&&calibrationPulse&&calibrationWheelHeld);
+ const auto heldWrites=pwm.channels.size();
+ const int heldOff=Wire.off;
+ for(int keep=2;keep<=7;keep++){
+   now+=400;safetyTick();assert(calibrationPulse);
+   server.args={{"session",token},{"seq",std::to_string(keep)},{"action","keep"}};
+   server.call("/api/cal/hold");assert(server.code==200&&pwm.channels.size()==heldWrites&&Wire.off==heldOff);
+ }
+ assert(now-calibrationPulseAt>CAL_PULSE_MS);
+ for(int ch=0;ch<16;ch++)assert(ch==8||readPCAWord(0x08+4*ch)==4096);
+ server.args["seq"]="8";server.args["action"]="release";
+ server.call("/api/cal/hold");assert(server.code==200&&!calibrationPulse&&calibrationLease==token);
+ assert(readPCAWord(0x08+4*8)==4096&&std::string(calAudit.endedBy)=="hold_released");
+ server.args["action"]="keep";server.args["seq"]="9";server.call("/api/cal/hold");
+ assert(server.code==409&&!calibrationPulse);
+ server.args=heldTest;server.args["seq"]="9";server.call("/api/cal/test");
+ assert(server.code==200&&calibrationWheelHeld);
+ now+=WHEEL_TEST_KEEPALIVE_MS-1;safetyTick();assert(calibrationPulse);
+ now++;safetyTick();assert(!calibrationPulse&&!calibrationWheelHeld&&readPCAWord(0x08+4*8)==4096);
+ assert(std::string(calAudit.endedBy)=="hold_timeout");
+ server.args={{"session",token},{"seq","12"},{"action","release"}};
+ server.call("/api/cal/hold");assert(server.code==200);
+ server.args=heldTest;server.args["seq"]="11";server.call("/api/cal/test");
+ assert(server.code==409&&!calibrationPulse);
+ for(int dir:{1,-1}){
+   server.args={{"session",token},{"wheel","1"},{"neutral","1500"},{"dir",std::to_string(dir)},
+                {"seq",std::to_string(calibrationSequence+1)},{"mode","forward"},{"strength","full"},{"hold","yes"}};
+   server.call("/api/cal/test");assert(server.code==200&&calibrationWheelHeld&&pwm.channels.back()==9);
+   assert(calAudit.pulseUs==(dir>0?2400:544)&&calAudit.startOff==(dir>0?492:111));
+   for(int ch=0;ch<16;ch++)assert(ch==9||readPCAWord(0x08+4*ch)==4096);
+   server.args={{"session",token},{"seq",std::to_string(calibrationSequence+1)},{"action","release"}};
+   server.call("/api/cal/hold");assert(server.code==200&&!calibrationPulse&&readPCAWord(0x08+4*9)==4096);
+ }
+ server.args=heldTest;server.args["mode"]="neutral";server.args["seq"]=std::to_string(calibrationSequence+1);
+ server.call("/api/cal/test");assert(server.code==200&&calibrationWheelHeld&&calAudit.pulseUs==1500);
+ for(int keep=0;keep<6;keep++){
+   now+=400;safetyTick();assert(calibrationWheelHeld);
+   server.args={{"session",token},{"seq",std::to_string(calibrationSequence+1)},{"action","keep"}};
+   server.call("/api/cal/hold");assert(server.code==200);
+   assert(readPCAWord(0x08+4*8)==307);
+ }
+ assert(now-calibrationPulseAt>CAL_PULSE_MS);
+ server.args["action"]="release";server.args["seq"]=std::to_string(calibrationSequence+1);
+ server.call("/api/cal/hold");assert(server.code==200&&!calibrationPulse&&readPCAWord(0x08+4*8)==4096);
+ server.args={{"session",token},{"wheel","0"},{"neutral","1500"},{"dir","1"},
+              {"seq",std::to_string(calibrationSequence+1)},{"mode","forward"},{"strength","full"},
+              {"diagnostic","yes"}};
+ server.call("/api/cal/test");
+ assert(server.code==200&&calibrationPulse&&!calibrationWheelHeld&&calAudit.pulseUs==2400);
+ assert(calibrationPulseLimitMs==WHEEL_DIAGNOSTIC_MS&&readPCAWord(0x08+4*8)==492);
+ now+=WHEEL_DIAGNOSTIC_MS-1;safetyTick();
+ assert(calibrationPulse&&readPCAWord(0x08+4*8)==492);
+ now++;safetyTick();
+ assert(!calibrationPulse&&readPCAWord(0x08+4*8)==4096&&calAudit.elapsedMs==WHEEL_DIAGNOSTIC_MS);
+ assert(std::string(calAudit.endedBy)=="timer");
+ const int testedBeforeWrap=forwardTested[0],directionBeforeWrap=forwardDirection[0];
+ server.args={{"session",token},{"wheel","0"},{"neutral","1500"},{"dir","1"},
+              {"seq",std::to_string(calibrationSequence+1)},{"mode","wrap"}};
+ server.call("/api/cal/test");
+ assert(server.code==200&&calibrationWheelWrap&&!calibrationWheelHeld&&calAudit.wrapSteps==1);
+ const auto wrapWrites=pwm.channels.size();
+ const int offBeforeWrap=Wire.off;
+ for(int step=1;step<=WHEEL_WRAP_STEPS;step++){
+   now+=WHEEL_WRAP_STEP_MS;safetyTick();
+   assert(calibrationWheelWrap&&calAudit.wrapSteps==step+1&&calAudit.wrapPulseUs==wheelWrapPulseUs(step));
+   assert(pwm.channels.size()==wrapWrites+step&&pwm.channels.back()==8&&Wire.off==offBeforeWrap);
+   assert(readPCAWord(0x08+4*8)==(calAudit.wrapPulseUs*25+61)/122);
+ }
+ assert(calAudit.wrapPulseUs==wheelWrapPulseUs(0));
+ assert(forwardTested[0]==testedBeforeWrap&&forwardDirection[0]==directionBeforeWrap);
+ now=calibrationPulseAt+WHEEL_DIAGNOSTIC_MS;safetyTick();
+ assert(!calibrationPulse&&!calibrationWheelWrap&&readPCAWord(0x08+4*8)==4096&&calAudit.elapsedMs==8000);
+ server.call("/api/stop");
+ server.args={{"raised","yes"}};server.call("/api/cal/start");token=calibrationLease;
+ server.args={{"session",token}};server.call("/api/cal/finish");assert(server.code==409);
+ int calSeq=0;
+ for(int i=0;i<4;i++){
+   auto n=std::to_string(i==0?1786:1500+i*2),dir=std::to_string(i<2?-1:1);
+   server.args={{"session",token},{"wheel",std::to_string(i)},{"neutral",n},{"dir",dir},{"seq",std::to_string(++calSeq)},{"mode","neutral"}};
+   server.call("/api/cal/test");assert(server.code==200&&pwm.channels.back()==8+i);
+   server.args["mode"]="forward";server.args["seq"]=std::to_string(++calSeq);server.call("/api/cal/test");assert(server.code==200);
+   server.args["stopped"]="yes";server.args["forward"]="yes";server.call("/api/cal/save");assert(server.code==200&&!calibrationPulse);
+ }
+ assert(calibrationMask==15);server.args={{"session",token}};wheelStorage.failWrite=true;
+ bool beforeCal=wheelsCalibrated;server.call("/api/cal/finish");assert(server.code==507&&wheelsCalibrated==beforeCal&&!armed&&calibrationLease.empty());
+ // Recover an explicitly completed staging session to test successful persistence.
+ wheelStorage.failWrite=false;calibrationLease="complete";calibrationTouched=calibrationStarted=now;server.args={{"session",calibrationLease}};
+ server.call("/api/cal/finish");assert(server.code==200&&wheelsCalibrated&&!armed&&!calibrationPulse);
+ wheelsCalibrated=false;wheelNeutral[1]=1500;loadWheelCalibration();
+ assert(wheelsCalibrated&&!useMeasuredWheelPulses&&wheelNeutral[0]==1786&&wheelNeutral[1]==1502&&wheelNeutral[3]==1506);
+ pwm.channels.clear();pwm.ticks.clear();armed=true;throttle=steer=0;lastCommand=now;
+ assert(applyDrive(0));for(auto tick:pwm.ticks)assert(tick==4096);
+ throttle=5;assert(applyDrive(0));assert(pwm.ticks[4]==ticksAt(1786+5*wheelDirection[0]));disarm();
+ auto validStorage=wheelStorage.bytes;wheelStorage.bytes[12]=0;wheelsCalibrated=false;loadWheelCalibration();
+ assert(wheelsCalibrated==WHEELS_CALIBRATED&&useMeasuredWheelPulses==WHEELS_CALIBRATED);
+ wheelStorage.bytes=validStorage;loadWheelCalibration();assert(wheelsCalibrated&&!useMeasuredWheelPulses);
+ server.args={{"raised","yes"}};server.call("/api/cal/start");token=calibrationLease;WiFi.connection=0;safetyTick();assert(calibrationLease.empty()&&!calibrationPulse);WiFi.connection=3;
+ server.args={{"raised","yes"}};server.call("/api/cal/start");now+=CAL_SESSION_MS;safetyTick();assert(calibrationLease.empty());
+ server.args={{"raised","yes"}};server.call("/api/cal/start");updating=true;safetyTick();assert(calibrationLease.empty()&&!calibrationPulse);updating=false;
+ server.args={{"raised","yes"}};server.call("/api/cal/start");now+=898500;calibrationTouched=now;auto channelsBefore=pwm.channels.size();
+ server.args={{"session",calibrationLease},{"wheel","0"},{"neutral","1500"},{"dir","-1"},{"seq","1"},{"mode","forward"}};
+ server.call("/api/cal/test");assert(server.code==403&&!calibrationPulse&&calibrationLease.empty()&&pwm.channels.size()==channelsBefore);
+ calibrationPulse=true;calibrationPulseAt=now;now+=893;server.args={{"source","calibration-hidden"}};server.call("/api/stop");
+ assert(calAudit.elapsedMs==893&&std::string(calAudit.endedBy)=="calibration_page_hidden");
+ for(auto channel:pwm.channels)assert(channel>=8&&channel<=11);
+ server.args={{"raised","yes"}};server.call("/api/cal/start");assert(server.code==200);
+ server.args={{"session",calibrationLease},{"channel","0"},{"seq","1"},{"mode","jog"}};
+ const auto beforeLeg=pwm.channels.size();
+ server.call("/api/cal/leg");assert(server.code==400&&pwm.channels.size()==beforeLeg);
+ server.args["clear"]="yes";server.args["channel"]="8";
+ server.call("/api/cal/leg");assert(server.code==400&&pwm.channels.size()==beforeLeg);
+ server.args["channel"]="0";server.call("/api/cal/leg");
+ assert(server.code==200&&calibrationPulse&&legJogPending&&pwm.channels.back()==0&&calAudit.pulseUs==1450);
+ assert(calibrationPulseLimitMs==900&&calAudit.startOff==297&&readPCAWord(0x08+4*8)==4096);
+ server.args["seq"]="2";server.call("/api/cal/leg");assert(server.code==409&&pwm.channels.size()==beforeLeg+1);
+ now+=450;safetyTick();assert(calAudit.secondPulseUs==1550&&calAudit.secondReadbackOff==318&&pwm.channels.back()==0);
+ now+=450;safetyTick();assert(!calibrationPulse&&calAudit.elapsedMs==900&&readPCAWord(0x08)==4096);
+ server.args["mode"]="center";server.args["channel"]="7";server.call("/api/cal/leg");
+ assert(server.code==200&&calibrationPulse&&!legJogPending&&calAudit.pulseUs==1500&&pwm.channels.back()==7);
+ now+=1999;safetyTick();assert(calibrationPulse);now++;safetyTick();
+ assert(!calibrationPulse&&calAudit.elapsedMs==2000&&readPCAWord(0x08+4*7)==4096);
+ server.args["mode"]="jog";server.args["seq"]="3";server.call("/api/cal/leg");assert(server.code==200);
+ const auto beforeStop=pwm.channels.size();server.call("/api/stop");now+=1000;safetyTick();
+ assert(!calibrationPulse&&!legJogPending&&pwm.channels.size()==beforeStop&&readPCAWord(0x08+4*7)==4096);
+ server.args={{"raised","yes"}};server.call("/api/cal/start");assert(server.code==200);
+ server.args={{"session",calibrationLease},{"channel","0"},{"seq","1"},{"mode","sweep"},{"clear","yes"},{"low","500"},{"high","2500"},{"hornDetached","yes"}};
+ const auto beforeSweep=pwm.channels.size();
+ server.call("/api/cal/leg");assert(server.code==400&&pwm.channels.size()==beforeSweep);
+ // Even if a client sends the old endpoints with the new action, the firmware owns the range.
+ server.args["mode"]="range";server.call("/api/cal/leg");
+ assert(server.code==200&&calibrationPulse&&calAudit.sweepPulseUs==1500);
+ while(calibrationPulse&&uint32_t(now-calibrationPulseAt)<6000){now+=10;safetyTick();assert(pwm.channels.back()==0&&readPCAWord(0x08+4*8)==4096);}
+ assert(calAudit.sweepMinReachedUs==731&&calAudit.sweepMaxReachedUs==2269&&calAudit.sweepPulseUs==1500);
+ assert(!calibrationPulse&&calAudit.sweepComplete&&calAudit.sweepTravelMs>=2000&&calAudit.sweepTravelMs<2020&&readPCAWord(0x08)==4096);
+ server.args["seq"]="2";server.call("/api/cal/leg");assert(server.code==200);
+ now+=60;safetyTick();const auto beforeSweepStop=pwm.channels.size();server.call("/api/stop");
+ now+=1000;safetyTick();assert(!calibrationPulse&&!calAudit.sweepComplete&&pwm.channels.size()==beforeSweepStop);
+ server.args={{"raised","yes"}};server.call("/api/cal/start");assert(server.code==200);
+ for(int channel:{4,7}){
+   server.args={{"session",calibrationLease},{"channel",std::to_string(channel)},
+                {"seq",channel==4?"1":"2"},{"mode","range"},{"clear","yes"}};
+   server.call("/api/cal/leg");assert(server.code==200);
+   now+=20;safetyTick();
+   assert(channel==4?calAudit.sweepPulseUs<LEG_CENTER_US:calAudit.sweepPulseUs>LEG_CENTER_US);
+   while(calibrationPulse&&uint32_t(now-calibrationPulseAt)<6000){now+=10;safetyTick();assert(pwm.channels.back()==channel);}
+   assert(!calibrationPulse&&calAudit.sweepComplete&&calAudit.sweepMinReachedUs==841&&calAudit.sweepMaxReachedUs==2159&&calAudit.sweepTravelMs>=2000&&calAudit.sweepTravelMs<2020);
+ }
+ server.args={{"session",calibrationLease},{"wheel","0"},{"seq","3"},{"mode","pulse"},{"pulse","543"}};
+ server.call("/api/cal/test");assert(server.code==400&&!calibrationPulse);
+ const auto recordedNeutral=neutralTested[0],recordedForward=forwardTested[0];
+ for(int pulse:{544,2400}){
+   server.args["pulse"]=std::to_string(pulse);
+   server.call("/api/cal/test");assert(server.code==200&&calibrationPulse&&pwm.channels.back()==8);
+   assert(calAudit.rawWheelPulse&&calAudit.pulseUs==pulse&&calAudit.startOff==ticksAt(pulse));
+   for(int ch=9;ch<12;ch++)assert(readPCAWord(0x08+4*ch)==4096);
+   const auto rawCommand=server.args;
+   server.args={{"session",calibrationLease},{"wheel","1"},{"seq","5"},{"mode","neutral"},{"neutral","1500"},{"dir","1"}};
+   server.call("/api/cal/test");assert(server.code==409&&calibrationPulse&&pwm.channels.back()==8);
+   now+=2999;safetyTick();assert(calibrationPulse);
+   ++now;safetyTick();assert(!calibrationPulse&&readPCAWord(0x08+4*8)==4096);
+   assert(neutralTested[0]==recordedNeutral&&forwardTested[0]==recordedForward);
+   server.args=rawCommand;server.args["seq"]="4";
+ }
+ const auto rawSession=calibrationLease;
+ server.args={{"session",rawSession},{"wheel","0"},{"neutral","1500"},{"dir","-1"},{"stopped","yes"},
+              {"forward","yes"},{"forwardPulse","1300"},{"reversePulse","1700"}};
+ const auto rawConfirmation=server.args;
+ server.call("/api/cal/save");assert(server.code==409);
+ int rawSequence=4;
+ for(int pulse:{1300,1500,1700}){
+   server.args={{"session",rawSession},{"wheel","0"},{"mode","pulse"},{"pulse",std::to_string(pulse)},
+                {"seq",std::to_string(++rawSequence)}};
+   server.call("/api/cal/test");assert(server.code==200);
+   now+=3000;safetyTick();assert(!calibrationPulse);
+ }
+ server.args=rawConfirmation;
+ server.call("/api/cal/save");assert(server.code==200&&trialLow[0]==1300&&trialHigh[0]==1700);
+ calibrationMask=15; // The three other wheels use the legacy calibration path.
+ server.args={{"session",rawSession}};
+ server.call("/api/cal/finish");assert(server.code==200&&!armed);
+ loadWheelCalibration();assert(wheelLow[0]==1300&&wheelHigh[0]==1700&&wheelDirection[0]==-1);
+ armed=true;throttle=40;steer=0;
+ assert(applyDrive(0)&&readPCAWord(0x08+4*8)==ticksAt(1300));
+ throttle=-40;assert(applyDrive(0)&&readPCAWord(0x08+4*8)==ticksAt(1700));
+ disarm();
+ server.args={{"raised","yes"}};server.call("/api/cal/start");assert(server.code==200);
+ server.args={{"session",calibrationLease},{"channel","7"},{"seq","1"},{"mode","servo-write"},{"clear","yes"}};
+ server.call("/api/cal/leg");assert(server.code==400&&!calibrationPulse);
+ server.args["hornDetached"]="yes";server.args["channel"]="4";
+ server.call("/api/cal/leg");assert(server.code==400&&!calibrationPulse);
+ server.args["channel"]="7";
+ server.call("/api/cal/leg");assert(server.code==200&&calibrationPulse&&legPositionStep==1);
+ for(int pulse:{544,1472,2400}){
+   assert(readPCAWord(0x08+4*7)==ticksAt(pulse));
+   for(int ch=0;ch<16;ch++)if(ch!=7)assert(readPCAWord(0x08+4*ch)==4096);
+   now+=999;safetyTick();assert(readPCAWord(0x08+4*7)==ticksAt(pulse));
+   ++now;safetyTick();
+ }
+ assert(!calibrationPulse&&!legPositionTest&&std::string(calAudit.endedBy)=="timer");
+ assert(readPCAWord(0x08+4*7)==4096);
+ server.args["mode"]="crawl-lift";server.args["seq"]="2";
+ server.call("/api/cal/leg");assert(server.code==400&&!calibrationPulse);
+ server.args["channel"]="5";server.args.erase("hornDetached");
+ server.call("/api/cal/leg");assert(server.code==200&&calibrationPulse&&legPositionStep==1);
+ for(int angle:{75,135,75}){
+   assert(readPCAWord(0x08+4*5)==ticksAt(legAnglePulseUs(angle)));
+   for(int ch=0;ch<16;ch++)if(ch!=5)assert(readPCAWord(0x08+4*ch)==4096);
+   now+=LEG_POSITION_STEP_MS;safetyTick();
+ }
+ assert(!calibrationPulse&&!legPositionTest&&std::string(calAudit.endedBy)=="timer");
+ assert(readPCAWord(0x08+4*5)==4096);
+ server.args={{"session",calibrationLease},{"seq","3"},{"command","left"},
+              {"f0","2399"},{"f1","2399"},{"f2","2000"},{"f3","1300"},
+              {"b0","1300"},{"b1","1300"},{"b2","1900"},{"b3","0"}};
+ server.call("/api/cal/car-drive");assert(server.code==200&&calibrationPulse&&calAudit.carDriveTest);
+ assert(readPCAWord(0x08+4*8)==ticksAt(1300)&&readPCAWord(0x08+4*9)==ticksAt(1300));
+ assert(readPCAWord(0x08+4*10)==ticksAt(2000)&&readPCAWord(0x08+4*11)==ticksAt(1300));
+ for(int ch=0;ch<8;ch++)assert(readPCAWord(0x08+4*ch)==4096);
+ server.args["command"]="save";server.args["seq"]="4";
+ server.call("/api/cal/car-drive");assert(server.code==409);
+ now+=CAL_PULSE_MS;safetyTick();
+ assert(!calibrationPulse&&std::string(calAudit.endedBy)=="timer");
+ for(int ch=8;ch<12;ch++)assert(readPCAWord(0x08+4*ch)==4096);
+ server.args["f2"]="543";server.call("/api/cal/car-drive");assert(server.code==400);
+ server.args["f2"]="2000";
+ const auto previousWheelBytes=wheelStorage.bytes;
+ wheelStorage.failWrite=true;
+ server.call("/api/cal/car-drive");assert(server.code==507&&carPulses.forward[2]==544);
+ wheelStorage.failWrite=false;server.args["seq"]="5";
+ server.call("/api/cal/car-drive");assert(server.code==200&&carPulses.forward[2]==2000);
+ assert(wheelStorage.bytes==previousWheelBytes);
+ carPulses=DEFAULT_CAR_PULSES;loadWheelCalibration();assert(carPulses.forward[2]==2000);
+ disarm();
+ server.args={{"mode","car"},{"ready","yes"}};
+ server.call("/api/arm");assert(server.code==200&&carTestedPulses);
+ carReady=true;carCenterChannel=8;throttle=20;assert(applyDrive(0));
+ assert(readPCAWord(0x08+4*10)==ticksAt(2000));
+ disarm();
+ std::cout<<"PASS: motor safety, HTTP routes, calibration isolation/expiry/cancel, confirmation gates and persistence; default calibrated="<<WHEELS_CALIBRATED<<"\n";
+}
+'''
+cal=(root/'outputs/TRAX_HTTP_Starter/Calibration.h').read_text().replace('#pragma once','')
+wheel=(root/'outputs/TRAX_HTTP_Starter/WheelCalibration.h').read_text().replace('#pragma once','').replace('#include <Preferences.h>','')
+wheel+='\nconstexpr int CAR_HIGH_HEIGHT_OFFSET_DEG=LEG_LIFT_MAX_DEG-LEG_CENTER_DEG;\n'
+crawl=(root/'outputs/TRAX_HTTP_Starter/CrawlGait.h').read_text().replace('#pragma once','')+'\nCrawlGait crawlGait;\n'
+audit=(root/'outputs/TRAX_HTTP_Starter/CalibrationAudit.h').read_text().replace('#pragma once','')
+routes=(root/'outputs/TRAX_HTTP_Starter/CalibrationRoutes.h').read_text().replace('#pragma once','')
+routes=routes.replace('String(calibrationMask)','std::to_string(calibrationMask)').replace('String(trialNeutral[i])','std::to_string(trialNeutral[i])').replace('String(trialDirection[i])','std::to_string(trialDirection[i])')
+routes=routes.replace('String(pulseMs)','std::to_string(pulseMs)')
+routes=routes.replace('String(WHEEL_CH[wheel])','std::to_string(WHEEL_CH[wheel])').replace('String(sentUs)','std::to_string(sentUs)')
+import re
+routes=re.sub(r'String\((calAudit\.(?:channel|pulseUs|expectedOffTicks|startOn|startOff|mode1|mode2|prescale|secondPulseUs|secondExpectedOff|secondReadbackOff|sweepMinReachedUs|sweepMaxReachedUs|sweepTravelMs|wrapSteps|wrapPulseUs))\)',r'std::to_string(\1)',routes)
+for name in ['channel','duration','lowDeg','highDeg','sessionAge','currentOn','currentOff','liveMode1','liveMode2','CAL_PULSE_MS','carPulses.forward[i]','carPulses.backward[i]']:
+    routes=routes.replace('String('+name+')','std::to_string('+name+')')
+funcs='\n'.join(function(n) for n in ['responds','allOff','disarm','disarmBecause','writeLegAngle','prepareLegPose','writeCrawlPose','startCrawl','crawlTick','startCar','writeCarLiftAngle','writeCarLift','carDriveReady','carTick','legSweepTick','wheelWrapTick','safetyTick','probeBus','applyDrive','integerArg'])+routes+function('setupRoutes')
+funcs=funcs.replace('String(esp_random(),HEX)','std::to_string(esp_random())')
+work=root/'work'
+work.mkdir(exist_ok=True)
+for enabled in [False,True]:
+    path=work/f'test_safety_{enabled}.cpp'
+    calibration=re.sub(r'WHEELS_CALIBRATED = (true|false)',f'WHEELS_CALIBRATED = {str(enabled).lower()}',cal)
+    path.write_text(prefix+calibration+wheel+crawl+audit+'\nconst char* CAL_PAGE="calibration";\n'+funcs+tests)
+    exe=path.with_suffix('.exe')
+    subprocess.run(['g++','-std=c++17','-Wall','-Wextra',str(path),'-o',str(exe)],check=True)
+    subprocess.run([str(exe)],check=True)

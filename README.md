@@ -1,0 +1,22 @@
+# TRAX
+
+ESP32-CAM firmware for the TRAX wheeled and legged robot. The web controller supports Crawl, Car, and Wheels only modes. Servo Setup provides joint tests and wheel calibration.
+
+## Build
+
+Copy `outputs/TRAX_HTTP_Starter/Secrets.example.h` to `Secrets.h` in the same directory and fill in your Wi-Fi and OTA settings locally. Open `outputs/TRAX_HTTP_Starter/TRAX_HTTP_Starter.ino` in Arduino IDE, select **AI Thinker ESP32-CAM** with the default partition scheme, and install **Adafruit PWM Servo Driver Library**. The firmware uses the Arduino ESP32 core 3.3.3.
+
+On Windows, `outputs/Build.ps1` builds the sketch with an installed Arduino IDE and checks the OTA image size.
+
+## Checks
+
+With Node.js, Python, and a C++17-capable `g++` on your path, run these commands from the repository root.
+
+```text
+node outputs/tests/test_dashboard.cjs
+node outputs/tests/test_calibration_page.cjs
+python outputs/tests/test_safety.py
+python outputs/tests/test_network.py
+```
+
+The crawl gait references [CyberCrawlerMPY](https://github.com/Teraen/CyberCrawlerMPY).
