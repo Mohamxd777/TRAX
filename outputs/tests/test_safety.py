@@ -52,17 +52,21 @@ struct {bool beginOK=true;int begins=0;bool writeFail=false;std::vector<int> cha
  int setPWM(int ch,int on,int tick){channels.push_back(ch);ticks.push_back(tick);if(!writeFail)Wire.setChannel(ch,on,tick);return writeFail?1:0;}} pwm;
 constexpr uint32_t COMMAND_TIMEOUT_MS=600;
 constexpr uint32_t CRAWL_UPDATE_MS=30;
-constexpr uint32_t CAR_POSE_STEP_MS=240;
+constexpr int CRAWL_SETTLE_STEP_DEG=9;
+constexpr uint32_t CAR_CENTER_STEP_MS=240;
+constexpr uint32_t POSE_STEP_MS[3]={180,150,180};
 constexpr uint8_t CAR_POSE_STEPS=12;
-constexpr uint32_t CAR_STEERING_STEP_MS=50;
+constexpr uint32_t CAR_STEERING_STEP_MS=25;
 constexpr int CAR_STEERING_MAX_DEG=15;
 constexpr int CAR_YAW_BASE[4]={140,57,135,43};
 constexpr int CAR_LOW_HEIGHT_OFFSET_DEG=-24;
-constexpr uint32_t CAR_HEIGHT_SETTLE_MS=500;
+constexpr uint32_t CAR_HEIGHT_STEP_MS=50,CAR_HEIGHT_SETTLE_MS=200;
+constexpr int CAR_HEIGHT_STEP_DEG=6,POSE_LIFT_OFFSET_DEG=-45;
 bool pcaReady=false,mpuPresent=false,armed=false,updating=false;
 bool crawlArmed=false,crawlMoving=false;
 int crawlStraightTrim=0;
 bool carArmed=false,carReady=false;
+bool poseChanging=false,carHeightChanging=false;
 bool carTestedPulses=false;
 uint8_t carPoseStep=0;
 uint8_t carCenterChannel=0;
@@ -71,8 +75,10 @@ int carSteeringOffset=0;
 int carYaw[4]={};
 uint8_t carNextSteerLeg=0;
 int carHeightLevel=0;
+int carLiftOffset=0;
 uint32_t carHeightAt=0;
 uint32_t crawlPoseAt=0;
+int crawlAngles[8]={};
 int legPrescale=0;
 int throttle=0,steer=0;uint32_t lastCommand=0,sequence=0;String lease;
 constexpr int HTTP_GET=0,HTTP_POST=1,HEX=16; const char* PAGE="dashboard";
@@ -83,7 +89,7 @@ struct Server {std::map<std::string,std::function<void()>> routes;std::map<std::
  void send_P(int c,const char*,const char*){code=c;}
  void sendHeader(const char*,const char*){}
  void send(int c,const char*,const String&){code=c;}
- bool hasArg(const char*k){return args.count(k);}String arg(const char*k){return args[k];}
+ bool hasArg(const char*k){return args.count(k);}String arg(const char*k){return hasArg(k)?args.at(k):String{};}
  void call(const char*p,int method=HTTP_POST){auto k=std::to_string(method)+p;code=0;routes[routes.count(k)?k:"fallback"]();}
 } server;
 void reply(){server.code=200;}void error(int c,const char*){server.code=c;}
@@ -266,22 +272,22 @@ int main(){
  pwm.writeFail=false;probeBus();assert(pcaReady);
  server.args={{"mode","car"}};pwm.channels.clear();pwm.ticks.clear();
  server.call("/api/arm");assert(server.code==400&&!armed&&pwm.channels.empty());
- const int poseChannels[12]={4,5,6,7,2,3,0,1,4,5,6,7};
- const int poseAngles[12]={66,114,66,114,135,43,140,57,90,90,90,90};
+ const int poseChannels[12]={6,2,6,7,3,7,4,0,4,5,1,5};
+ const int poseAngles[12]={45,135,90,135,43,90,45,140,90,135,57,90};
  for (bool calibrated:{false,true}) {
    wheelsCalibrated=calibrated;
    pwm.channels.clear();pwm.ticks.clear();
    server.args={{"mode","car"},{"ready","yes"},{"testPulses","no"}};server.call("/api/arm");
    assert(server.code==200&&armed&&carArmed&&!carReady&&pwm.channels.empty());
    for(int channel=0;channel<8;channel++){
-     now+=CAR_POSE_STEP_MS-1;safetyTick();
+     now+=CAR_CENTER_STEP_MS-1;safetyTick();
      assert(pwm.channels.size()==unsigned(channel)&&!carReady);
      now++;lastCommand=now;safetyTick();
      assert(pwm.channels.size()==unsigned(channel+1)&&pwm.channels.back()==channel);
      assert(pwm.ticks.back()==ticksAt(LEG_CENTER_US));
    }
    for(int step=0;step<CAR_POSE_STEPS;step++){
-     now+=CAR_POSE_STEP_MS-1;safetyTick();
+     now+=POSE_STEP_MS[(step+2)%3]-1;safetyTick();
      assert(!carReady&&pwm.channels.size()==unsigned(8+step));
      now++;safetyTick();
      assert(!carReady&&pwm.channels.size()==unsigned(9+step));
@@ -290,7 +296,7 @@ int main(){
      server.call("/api/drive");assert(server.code==200&&throttle==0&&steer==0);
      for(int ch=8;ch<12;ch++)assert(readPCAWord(0x08+4*ch)==4096);
    }
-   now+=CAR_POSE_STEP_MS;safetyTick();assert(carReady);
+   now+=POSE_STEP_MS[2];safetyTick();assert(carReady);
    server.args["seq"]="13";server.call("/api/drive");assert(server.code==200);
    if(calibrated){
      assert(throttle==20&&pwm.channels.size()==24);
@@ -330,24 +336,29 @@ int main(){
      server.call("/api/drive");assert(server.code==200&&throttle==0);
      server.args["seq"]="21";server.args["height"]="1";
    }
-   for (int height:{1,-1}) {
+   int heightSequence=21;
+   if(!calibrated)heightSequence=20;
+   for (int height:{1,-1,0}) {
      const auto writes=pwm.channels.size();
+     server.args["seq"]=std::to_string(heightSequence++);
      server.args["height"]=std::to_string(height);
      server.call("/api/drive");assert(server.code==200&&carHeightLevel==height&&!carDriveReady());
-     assert(pwm.channels.size()==writes+4);
+     assert(pwm.channels.size()==writes);
+     server.args.erase("height");server.args["t"]="20";server.args["seq"]=std::to_string(heightSequence++);
+     server.call("/api/drive");assert(server.code==200&&throttle==0&&pwm.channels.size()==writes);
+     const int offset=height>0?60:height<0?-24:0;
+     while(carLiftOffset!=offset){
+       const auto previous=carLiftOffset;
+       now+=CAR_HEIGHT_STEP_MS;lastCommand=now;safetyTick();
+       assert(abs(carLiftOffset-previous)==CAR_HEIGHT_STEP_DEG&&!carDriveReady());
+     }
      for(int leg=0;leg<4;leg++){
-       assert(pwm.channels[writes+leg]==leg+4);
-       const int offset=height>0?60:-24;
-       assert(pwm.ticks[writes+leg]==ticksAt(legAnglePulseUs(90+(leg%2?-1:1)*offset)));
+       assert(readPCAWord(0x08+4*(leg+4))==ticksAt(legAnglePulseUs(90+(leg%2?-1:1)*offset)));
        assert(readPCAWord(0x08+4*(leg+8))==4096);
      }
-     server.args.erase("height");server.args["t"]="20";server.args["seq"]="22";
-     if (height==1) {
-       server.call("/api/drive");assert(server.code==200&&throttle==0&&pwm.channels.size()==writes+4);
-     }
-     now+=CAR_HEIGHT_SETTLE_MS;
+     now+=CAR_HEIGHT_SETTLE_MS;safetyTick();
      assert(carDriveReady());
-     server.args["t"]="0";server.args["seq"]="23";
+     server.args["t"]="0";
    }
    server.call("/api/stop");assert(server.code==200&&!armed&&!carArmed&&!carReady);
    for(int ch=0;ch<16;ch++)assert(readPCAWord(0x08+4*ch)==4096);
@@ -355,7 +366,7 @@ int main(){
  wheelsCalibrated=false;
  server.args={{"mode","car"},{"ready","yes"}};
  server.call("/api/arm");assert(server.code==200&&carArmed&&carTestedPulses);
- carReady=true;carCenterChannel=8;
+ carReady=true;poseChanging=false;carCenterChannel=8;
  server.args={{"t","5"},{"s","0"},{"seq","1"},{"lease",lease},{"trim","50"}};
  server.call("/api/drive");assert(server.code==200);
  assert(readPCAWord(0x08+4*8)==ticksAt(2399)&&readPCAWord(0x08+4*9)==ticksAt(2399));
@@ -367,10 +378,10 @@ int main(){
  server.args["t"]="0";server.args["seq"]="3";
  server.call("/api/drive");assert(server.code==200);
  for(int ch=8;ch<12;ch++)assert(readPCAWord(0x08+4*ch)==4096);
- server.args["t"]="40";server.args["s"]="40";server.args["axle"]="15";server.args["seq"]="4";
+ server.args["t"]="40";server.args["s"]="0";server.args["axle"]="15";server.args["seq"]="4";
  server.call("/api/drive");assert(server.code==200&&carSteeringOffset==15);
  assert(readPCAWord(0x08+4*8)==ticksAt(2399)&&readPCAWord(0x08+4*9)==ticksAt(2399));
- assert(readPCAWord(0x08+4*10)==4096&&readPCAWord(0x08+4*11)==4096);
+ assert(readPCAWord(0x08+4*10)==ticksAt(544)&&readPCAWord(0x08+4*11)==ticksAt(1300));
  const int rightYaw[4]={155,42,120,58};
  const auto steeringWrites=pwm.channels.size();
  now+=CAR_STEERING_STEP_MS-1;safetyTick();assert(pwm.channels.size()==steeringWrites);
@@ -380,19 +391,61 @@ int main(){
    assert(pwm.channels.back()==leg&&pwm.ticks.back()==ticksAt(legAnglePulseUs(rightYaw[leg])));
    if(leg<3){now+=CAR_STEERING_STEP_MS;safetyTick();}
  }
- server.args["t"]="0";server.args["s"]="0";server.args["axle"]="0";server.args["seq"]="5";
+ server.args["t"]="0";server.args["s"]="40";server.args["seq"]="5";
  server.call("/api/drive");assert(server.code==200&&carSteeringOffset==0);
+ for(int ch=8;ch<12;ch++)assert(readPCAWord(0x08+4*ch)==4096);
  for(int leg=0;leg<4;leg++){
    now+=CAR_STEERING_STEP_MS;safetyTick();
    assert(readPCAWord(0x08+4*leg)==ticksAt(legAnglePulseUs(CAR_YAW_BASE[leg])));
  }
- for(int ch=8;ch<12;ch++)assert(readPCAWord(0x08+4*ch)==4096);
+ server.args["seq"]="6";server.call("/api/drive");assert(server.code==200&&steer==40);
+ assert(readPCAWord(0x08+4*8)==ticksAt(2399)&&readPCAWord(0x08+4*9)==ticksAt(2399));
+ assert(readPCAWord(0x08+4*10)==ticksAt(1900)&&readPCAWord(0x08+4*11)==4096);
+ server.args["seq"]="7";server.args["s"]="-40";server.call("/api/drive");assert(server.code==200&&steer==-40);
+ assert(readPCAWord(0x08+4*8)==ticksAt(1300)&&readPCAWord(0x08+4*9)==ticksAt(1300));
+ assert(readPCAWord(0x08+4*10)==ticksAt(544)&&readPCAWord(0x08+4*11)==ticksAt(1300));
  server.call("/api/stop");assert(!carTestedPulses);
  server.args={{"mode","car"},{"ready","yes"}};server.call("/api/arm");assert(server.code==200);
- now+=CAR_POSE_STEP_MS;safetyTick();assert(carCenterChannel==1&&!carReady);
+ now+=CAR_CENTER_STEP_MS;safetyTick();assert(carCenterChannel==1&&!carReady);
  const auto poseWrites=pwm.channels.size();
  now=lastCommand+COMMAND_TIMEOUT_MS;safetyTick();
  assert(!armed&&!carReady&&pwm.channels.size()==poseWrites);
+ server.args={{"mode","crawl"},{"ready","yes"}};server.call("/api/arm");assert(server.code==200);
+ const String switchLease=lease;
+ server.args={{"t","20"},{"s","0"},{"seq","1"},{"lease",switchLease}};
+ server.call("/api/drive");assert(server.code==200);
+ for(int i=0;i<10;i++){now+=CRAWL_UPDATE_MS;safetyTick();}
+ server.args["t"]="0";server.args["seq"]="2";server.args["mode"]="car";
+ server.call("/api/drive");assert(server.code==409&&!poseChanging&&crawlArmed);
+ server.args.erase("mode");server.call("/api/drive");assert(server.code==200&&crawlMoving);
+ for(int i=0;i<8;i++){now+=CRAWL_UPDATE_MS;safetyTick();}
+ assert(!crawlMoving&&armed);
+ for(int ch=0;ch<8;ch++)assert(readPCAWord(0x08+4*ch)==ticksAt(legAnglePulseUs(crawlStanceAngle(ch))));
+ server.args["seq"]="3";server.args["gait"]="trot";server.call("/api/drive");
+ assert(server.code==200&&crawlGait.pattern==findCrawlPattern("trot"));
+ server.args.erase("gait");server.args["seq"]="4";server.args["mode"]="car";
+ server.call("/api/drive");assert(server.code==200&&poseChanging&&carArmed&&lease==switchLease);
+ const auto verifyTransition=[&](const int (&channels)[12],const int (&angles)[12]){
+   for(int step=0;step<CAR_POSE_STEPS;step++){
+     now+=POSE_STEP_MS[(step+2)%3];lastCommand=now;safetyTick();
+     assert(poseChanging&&carPoseStep==step+1&&pwm.channels.back()==channels[step]);
+     assert(pwm.ticks.back()==ticksAt(legAnglePulseUs(angles[step])));
+     for(int ch=8;ch<12;ch++)assert(readPCAWord(0x08+4*ch)==4096);
+   }
+   now+=POSE_STEP_MS[2];safetyTick();assert(!poseChanging&&lease==switchLease);
+ };
+ verifyTransition(poseChannels,poseAngles);assert(carDriveReady());
+ server.args["seq"]="5";server.args["mode"]="crawl";server.args["gait"]="ripple";
+ server.call("/api/drive");assert(server.code==200&&poseChanging&&crawlArmed&&lease==switchLease);
+ const int returnChannels[12]={5,1,5,4,0,4,7,3,7,6,2,6};
+ const int returnAngles[12]={135,102,75,45,90,105,135,90,75,45,90,105};
+ verifyTransition(returnChannels,returnAngles);
+ assert(crawlGait.pattern==findCrawlPattern("ripple")&&throttle==0&&steer==0);
+ server.args["seq"]="6";server.args["mode"]="car";server.args.erase("gait");
+ server.call("/api/drive");assert(server.code==200&&poseChanging);
+ server.call("/api/stop");assert(!armed&&!poseChanging);
+ server.args["seq"]="7";server.call("/api/drive");assert(server.code==403);
+ for(int ch=0;ch<16;ch++)assert(readPCAWord(0x08+4*ch)==4096);
  wheelsCalibrated=savedCalibration;
  server.args.clear();server.call("/api/cal/start");assert(server.code==400);
  server.args={{"raised","yes"}};server.call("/api/cal/start");assert(server.code==200&&calibrationLease.length());
@@ -654,7 +707,7 @@ int main(){
  disarm();
  server.args={{"mode","car"},{"ready","yes"}};
  server.call("/api/arm");assert(server.code==200&&carTestedPulses);
- carReady=true;carCenterChannel=8;throttle=20;assert(applyDrive(0));
+ carReady=true;poseChanging=false;carCenterChannel=8;throttle=20;assert(applyDrive(0));
  assert(readPCAWord(0x08+4*10)==ticksAt(2000));
  disarm();
  std::cout<<"PASS: motor safety, HTTP routes, calibration isolation/expiry/cancel, confirmation gates and persistence; default calibrated="<<WHEELS_CALIBRATED<<"\n";
@@ -673,7 +726,7 @@ import re
 routes=re.sub(r'String\((calAudit\.(?:channel|pulseUs|expectedOffTicks|startOn|startOff|mode1|mode2|prescale|secondPulseUs|secondExpectedOff|secondReadbackOff|sweepMinReachedUs|sweepMaxReachedUs|sweepTravelMs|wrapSteps|wrapPulseUs))\)',r'std::to_string(\1)',routes)
 for name in ['channel','duration','lowDeg','highDeg','sessionAge','currentOn','currentOff','liveMode1','liveMode2','CAL_PULSE_MS','carPulses.forward[i]','carPulses.backward[i]']:
     routes=routes.replace('String('+name+')','std::to_string('+name+')')
-funcs='\n'.join(function(n) for n in ['responds','allOff','disarm','disarmBecause','writeLegAngle','prepareLegPose','writeCrawlPose','startCrawl','crawlTick','startCar','writeCarLiftAngle','writeCarLift','carDriveReady','carSteeringTick','carTick','legSweepTick','wheelWrapTick','safetyTick','probeBus','applyDrive','integerArg'])+routes+function('setupRoutes')
+funcs='\n'.join(function(n) for n in ['responds','allOff','disarm','disarmBecause','writeLegAngle','prepareLegPose','writeCrawlPose','startCrawl','crawlTick','startCar','writeCarLiftAngle','writeCarLift','carDriveReady','carHeightTick','carSteeringTick','carTick','legSweepTick','wheelWrapTick','safetyTick','probeBus','applyDrive','integerArg'])+routes+function('setupRoutes')
 funcs=funcs.replace('String(esp_random(),HEX)','std::to_string(esp_random())')
 work=root/'work'
 work.mkdir(exist_ok=True)

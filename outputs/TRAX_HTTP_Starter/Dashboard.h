@@ -16,11 +16,13 @@ button{border:0;background:var(--button);color:var(--text);font-weight:650;touch
 button:disabled{opacity:.45;cursor:default}button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 select{padding:0 12px;background:var(--bg);color:var(--text);border:1px solid var(--line)}
 .wide{width:100%;margin-top:4px}.stop{background:#a83547}
+#crawlGaitRow{margin-top:8px}
 .confirm{display:flex;align-items:flex-start;gap:9px}
 .confirm input{width:19px;height:19px;flex:none;margin:3px 0 0;accent-color:var(--accent)}
 .grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;text-align:center}
 .grid button{min-height:56px;padding:4px;font-size:clamp(.86rem,3.6vw,1rem)}
-.grid [data-dir=f]{grid-column:2}.grid [data-dir=l]{grid-column:1;grid-row:2}
+.grid [data-dir=f]{grid-column:2;grid-row:1}.grid [data-dir=l]{grid-column:1;grid-row:2}
+.grid [data-dir=fl]{grid-column:1;grid-row:1}.grid [data-dir=fr]{grid-column:3;grid-row:1}
 .grid #stop{grid-column:2;grid-row:2}.grid [data-dir=r]{grid-column:3;grid-row:2}
 .grid [data-dir=b]{grid-column:2;grid-row:3}
 .height-row button{flex:1 1 108px}.height-row strong{flex-basis:100%}
@@ -46,23 +48,26 @@ details{margin-top:10px;color:var(--muted)}summary{cursor:pointer}
 <p id="notice">Checking connection…</p>
 <p id="crawlCheck"><label class="confirm"><input id="crawlReady" type="checkbox"><span id="clearanceText">Leg horns are secured and TRAX is clear to move.</span></label></p>
 <button id="arm" class="wide" disabled>ARM CRAWL</button>
+<button id="switchMode" class="wide" hidden disabled>Switch to Car</button>
 </section>
 <section id="carPanel" aria-label="Ride height" hidden>
-<div class="height-row"><strong>Ride height</strong><button id="carHeightHigh" disabled>High</button><button id="carHeightLow" disabled>Low</button></div>
+<div class="height-row"><strong>Ride height</strong><button id="carHeightHigh" disabled>High</button><button id="carHeightNormal" disabled>Normal</button><button id="carHeightLow" disabled>Low</button></div>
 <p><label for="carSteering">Steering · <strong id="carSteeringText">Centered</strong></label></p>
 <div class="steer-row"><input id="carSteering" type="range" min="-15" max="15" step="1" value="0" disabled>
 <button id="carSteeringCenter" disabled>Center</button></div>
 </section>
 <section aria-label="Direction controls">
 <div class="grid">
+<button data-dir="fl" aria-label="Forward left" disabled>↖ Forward left</button>
 <button data-dir="f" aria-label="Forward" disabled>▲ Forward</button>
+<button data-dir="fr" aria-label="Forward right" disabled>Forward right ↗</button>
 <button data-dir="l" aria-label="Left" disabled>◀ Left</button>
 <button id="stop" class="stop">STOP</button>
 <button data-dir="r" aria-label="Right" disabled>Right ▶</button>
 <button data-dir="b" aria-label="Backward" disabled>▼ Back</button>
 </div>
-<div id="speedRow"><label for="speed">Speed <strong id="speedText">20%</strong></label><input id="speed" type="range" min="5" max="40" value="20"></div>
-<p id="motionHelp">Hold a direction to move. Release to disarm.</p>
+<div id="speedRow"><label for="speed">Speed <strong id="speedText">50%</strong></label><input id="speed" type="range" min="5" max="40" value="20"></div>
+<p id="motionHelp">Hold a direction to move. Release to stop.</p>
 </section>
 <details id="crawlTrimPanel"><summary>Crawl trim</summary>
 <label class="trim-row">Forward · <strong id="crawlForwardTrimValue"></strong><input id="crawlForwardTrim" type="range" min="-50" max="50" step="1" value="45" aria-label="Forward crawl trim"></label>
@@ -73,21 +78,23 @@ details{margin-top:10px;color:var(--muted)}summary{cursor:pointer}
 <script>
 const $=id=>document.getElementById(id),buttons=[...document.querySelectorAll('[data-dir]')];
 let held=null,armed=false,online=false,lease='',seq=0,busy=false,polling=false,epoch=0,failures=0,armPending=false,status=null;
-let pendingHeight=0;
+let pendingPose=null;
 async function request(path,data,timeout=450){const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),timeout);try{const r=await fetch(path,{method:data?'POST':'GET',body:data?new URLSearchParams(data):undefined,cache:'no-store',signal:abort.signal});const j=await r.json();if(!r.ok){const e=Error(j.error||`HTTP ${r.status}`);e.status=r.status;throw e}return j}finally{clearTimeout(timer)}}
 function updateControls(){
   const mode=$('mode').value,car=mode==='car',legs=mode!=='wheels',remoteArmed=online&&status?.armed;
   const calibrated=!!status?.calibrated;
-  const canDrive=armed&&!pendingHeight&&(!car||status?.carReady);
-  const canSetHeight=armed&&car&&status?.carReady&&!pendingHeight&&!held&&!status.throttle&&!status.steer;
-  $('carHeightHigh').disabled=$('carHeightLow').disabled=!canSetHeight;
+  const canDrive=armed&&!pendingPose&&!status?.poseChanging&&(!car||status?.carReady);
+  const canSetPose=canDrive&&!held&&!status.throttle&&!status.steer&&!status.crawlSettling;
+  $('carHeightHigh').disabled=$('carHeightNormal').disabled=$('carHeightLow').disabled=!car||!canSetPose;
   $('carSteering').disabled=$('carSteeringCenter').disabled=!car||!canDrive;
   $('mode').disabled=!!remoteArmed||armPending;
   $('crawlGaitRow').hidden=mode!=='crawl';
-  $('crawlGait').disabled=$('mode').disabled;
+  $('crawlGait').disabled=armPending||(remoteArmed&&(!armed||!canSetPose));
+  $('switchMode').hidden=!armed||!legs;
+  $('switchMode').disabled=!canSetPose;
+  $('switchMode').textContent=car?'Switch to Crawl':'Switch to Car';
   $('crawlCheck').hidden=!legs;
-  $('clearanceText').textContent=car?'All wheels are raised, the leg horns are secured, and TRAX is clear to move.':
-    'Leg horns are secured and TRAX is clear to move.';
+  $('clearanceText').textContent='Leg horns are secured and TRAX is clear to move.';
   $('carPanel').hidden=!car;
   $('crawlTrimPanel').hidden=mode!=='crawl';
   $('speed').disabled=car;
@@ -95,8 +102,10 @@ function updateControls(){
   $('crawlReady').disabled=!!remoteArmed||armPending;
   if(online&&!status?.pca){
     $('notice').textContent='PCA9685 unavailable. Check the connection before arming.';
+  }else if(armed&&status?.poseChanging){
+    $('notice').textContent=car?'Setting Car pose…':'Setting Crawl stance…';
   }else if(car){
-    if(armed&&!status?.carReady)$('notice').textContent='Setting car pose…';
+    if(armed&&!status?.carReady)$('notice').textContent='Adjusting ride height…';
     else $('notice').textContent=armed?'Car ready. Hold a direction to drive.':'Arming aligns the legs for wheel drive.';
   }else{
     $('notice').textContent=legs?'Arming sets the crawl stance. Hold a direction to crawl.':
@@ -105,13 +114,18 @@ function updateControls(){
   $('arm').disabled=!online||armPending||(!armed&&(remoteArmed||!status?.pca||
     (legs?!$('crawlReady').checked:!calibrated)));
   $('arm').textContent=armed?'DISARM':car?'ARM CAR':legs?'ARM CRAWL':'ARM WHEELS';
-  $('motionHelp').textContent=car?'Set the steering angle, then hold Forward or Back. Release to stop.':
-    'Hold a direction to move. Release to disarm.';
-  buttons.forEach(b=>b.disabled=!canDrive);
+  $('motionHelp').textContent=car?'Use the diagonal buttons to steer and Left or Right to pivot.':
+    legs?'Use the diagonal buttons to curve and Left or Right to turn in place.':'Hold a direction to move. Release to disarm.';
+  buttons.forEach(b=>{b.hidden=!legs&&b.dataset.dir.length===2;b.disabled=!canDrive||b.hidden});
 }
 function render(r){
   failures=0;online=true;status=r;$('message').textContent='';
   armed=!!(r.armed&&lease&&r.lease===lease);
+  if(armed){
+    if($('mode').value!==r.mode){$('carSteering').value=0;showCarSteering()}
+    $('mode').value=r.mode;
+    if(r.crawlGait)$('crawlGait').value=r.crawlGait;
+  }
   const gait=r.mode==='crawl'&&r.crawlGait?' · '+r.crawlGait:'';
   $('connection').textContent=r.armed?'Armed · '+r.mode+gait+(r.carTestedPulses?' · tested pulses':''):'Connected · disarmed';
   $('ip').textContent='IP '+r.ip;$('pca').textContent='PCA9685 '+(r.pca?'ready':'missing');
@@ -119,9 +133,9 @@ function render(r){
   if(!armed){held=null;lease='';$('carSteering').value=0;showCarSteering()}
   updateControls();
 }
-function failed(e){const wasArmed=armed;held=null;pendingHeight=0;armed=false;online=false;lease='';epoch++;if(!e.status)failures++;$('connection').textContent=e.status?'Connected · controls paused':failures>=3?'Disconnected':'Connection delayed · controls paused';updateControls();$('message').textContent=e.name==='AbortError'?'Waiting for TRAX to respond…':e.message;if(wasArmed)request('/api/stop',{},1000).catch(()=>{})}
+function failed(e){const wasArmed=armed;held=null;pendingPose=null;armed=false;online=false;lease='';epoch++;if(!e.status)failures++;$('connection').textContent=e.status?'Connected · controls paused':failures>=3?'Disconnected':'Connection delayed · controls paused';updateControls();$('message').textContent=e.name==='AbortError'?'Waiting for TRAX to respond…':e.message;if(wasArmed)request('/api/stop',{},1000).catch(()=>{})}
 async function stop(source='controller-stop'){
-  held=null;pendingHeight=0;lease='';armed=false;
+  held=null;pendingPose=null;lease='';armed=false;
   const myEpoch=++epoch;updateControls();
   try{const r=await request('/api/stop',{source},1000);if(myEpoch===epoch)render(r)}
   catch(e){if(myEpoch===epoch)failed(e)}
@@ -130,49 +144,57 @@ async function motion(){
   if(!armed||busy||document.hidden)return;
   busy=true;
   const car=$('mode').value==='car';
-  const myEpoch=epoch,v=car?40:Number($('speed').value),d=held,height=pendingHeight;
+  const myEpoch=epoch,v=car?40:Number($('speed').value),d=held,pose=pendingPose;
   try{
-    const command={lease,seq:++seq,t:d==='f'?v:d==='b'?-v:0,s:d==='r'?v:d==='l'?-v:0};
+    const curve=d==='fl'?-1:d==='fr'?1:0;
+    const command={lease,seq:++seq,t:d==='f'||curve?v:d==='b'?-v:0,s:d==='r'?v:d==='l'?-v:0};
     if(car){
       const angle=Number($('carSteering').value);
-      command.axle=d==='l'?-15:d==='r'?15:angle;
-      if(command.t)command.s=Math.round(angle*40/15);
-    }
+      command.axle=curve?curve*15:command.s?0:angle;
+    }else if(curve)command.s=curve*Math.round(v/2);
     if($('mode').value==='crawl'&&(d==='f'||d==='b')){
       command.crawlTrim=$(d==='f'?'crawlForwardTrim':'crawlBackwardTrim').value;
     }
-    if(height)command.height=height;
+    if(pose)Object.assign(command,pose);
     const r=await request('/api/drive',command);
     if(myEpoch===epoch){
-      if(height)pendingHeight=0;
+      if(pose)pendingPose=null;
       render(r);
     }
   }catch(e){if(myEpoch===epoch)failed(e)}
   finally{
     busy=false;
-    if(armed&&(myEpoch!==epoch||held!==d||pendingHeight))motion();
+    if(armed&&(myEpoch!==epoch||held!==d||pendingPose))motion();
   }
 }
 function releaseDirection(){
   if(!held)return;
-  if($('mode').value==='car'){held=null;motion()}else stop();
+  if($('mode').value==='wheels')stop();
+  else{held=null;updateControls();motion()}
 }
 for(const b of buttons){
   b.onpointerdown=e=>{if(b.disabled||held)return;e.preventDefault();held=b.dataset.dir;b.setPointerCapture(e.pointerId);updateControls();motion()};
   b.onpointerup=releaseDirection;
   b.onpointercancel=b.onlostpointercapture=()=>{if(held)stop()};
 }
-$('carHeightHigh').onclick=()=>setHeight(1,$('carHeightHigh'));
-$('carHeightLow').onclick=()=>setHeight(-1,$('carHeightLow'));
+for(const [id,height] of [['carHeightHigh',1],['carHeightNormal',0],['carHeightLow',-1]]){
+  $(id).onclick=()=>{if(!$(id).disabled)setPose({height})};
+}
+$('switchMode').onclick=()=>{
+  if($('switchMode').disabled)return;
+  setPose($('mode').value==='car'?{mode:'crawl',gait:$('crawlGait').value}:{mode:'car'});
+};
+$('crawlGait').onchange=()=>{
+  if(armed&&!$('crawlGait').disabled)setPose({gait:$('crawlGait').value});
+};
 function showCarSteering(){
   const angle=Number($('carSteering').value);
   $('carSteeringText').textContent=angle===0?'Centered':`${angle<0?'Left':'Right'} ${Math.abs(angle)}°`;
 }
 $('carSteering').oninput=()=>{showCarSteering();motion()};
 $('carSteeringCenter').onclick=()=>{$('carSteering').value=0;showCarSteering();motion()};
-function setHeight(level,button){
-  if(button.disabled)return;
-  pendingHeight=level;
+function setPose(command){
+  pendingPose=command;
   updateControls();
   motion();
 }
@@ -196,7 +218,7 @@ $('arm').onclick=async()=>{
   }catch(e){if(myEpoch===epoch)failed(e)}
   finally{armPending=false;updateControls()}
 };
-$('speed').oninput=()=>{$('speedText').textContent=$('speed').value+'%'};
+$('speed').oninput=()=>{$('speedText').textContent=Math.round(Number($('speed').value)*2.5)+'%'};
 for(const id of ['crawlForwardTrim','crawlBackwardTrim']){
   const slider=$(id),key='trax.'+id;
   try{

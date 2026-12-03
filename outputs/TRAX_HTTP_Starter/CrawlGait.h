@@ -1,5 +1,6 @@
 #pragma once
 #include <math.h>
+#include <string.h>
 
 constexpr int CRAWL_FORWARD_TRIM=45;
 constexpr int CRAWL_BACKWARD_TRIM=6;
@@ -24,6 +25,17 @@ constexpr CrawlPattern CRAWL_PATTERNS[]={
   {"ripple",{0.0f,0.75f,0.5f,0.25f},0.25f},
   {"trot",  {0.0f,0.5f, 0.0f,0.5f },0.50f},
 };
+inline const CrawlPattern* findCrawlPattern(const char* name) {
+  for (const auto& pattern:CRAWL_PATTERNS) if(strcmp(name,pattern.name)==0)return &pattern;
+  return nullptr;
+}
+
+constexpr int CRAWL_YAW_CENTER[4]={LEG_CENTER_DEG,LEG_CENTER_DEG+12,LEG_CENTER_DEG,LEG_CENTER_DEG};
+constexpr int CRAWL_LIFT_DIRECTION[4]={-1,1,-1,1};
+constexpr int crawlStanceAngle(int channel) {
+  return channel<4?CRAWL_YAW_CENTER[channel]:
+    LEG_CENTER_DEG+(CRAWL_LIFT_BASE_DEG-LEG_CENTER_DEG)*CRAWL_LIFT_DIRECTION[channel-4];
+}
 
 struct CrawlGait {
   explicit CrawlGait(const CrawlPattern& selected=CRAWL_PATTERNS[0]) : pattern(&selected) {}
@@ -32,8 +44,6 @@ struct CrawlGait {
   float phase=0.0f;
   float forward=0.0f,turn=0.0f;
   bool reverseSwing=false;
-
-  bool settling() const { return forward!=0.0f || turn!=0.0f; }
 
   static float normalizedInput(int command) {
     constexpr float deadzone=150.0f/2048.0f;
@@ -63,8 +73,6 @@ struct CrawlGait {
     phase-=floorf(phase);
 
     // TRAX channels: BL, FL, FR, BR. The upstream gait orders them FR, BR, BL, FL.
-    constexpr int yawCenter[4]={LEG_CENTER_DEG,LEG_CENTER_DEG+12,LEG_CENTER_DEG,LEG_CENTER_DEG};
-    constexpr int liftDirection[4]={-1,1,-1,1};
     constexpr int liftTravel[4]={CRAWL_LIFT_TRAVEL_DEG,CRAWL_HIGH_LIFT_TRAVEL_DEG,
                                  CRAWL_LIFT_TRAVEL_DEG,CRAWL_HIGH_LIFT_TRAVEL_DEG};
     for (int leg=0;leg<4;leg++) {
@@ -81,8 +89,8 @@ struct CrawlGait {
       }
       const float trajectory=yawHalfTravel*cosf(pi*sqrtf(step))*(swinging?-1.0f:1.0f);
       const float liftOffset=swinging?liftTravel[leg]*sinf(pi*step):0.0f;
-      const int yaw=yawCenter[leg]+int(roundf(trajectory*stride*(left?-1.0f:1.0f)));
-      const int lift=LEG_CENTER_DEG+int(roundf((CRAWL_LIFT_BASE_DEG+liftOffset-LEG_CENTER_DEG)*liftDirection[leg]));
+      const int yaw=CRAWL_YAW_CENTER[leg]+int(roundf(trajectory*stride*(left?-1.0f:1.0f)));
+      const int lift=LEG_CENTER_DEG+int(roundf((CRAWL_LIFT_BASE_DEG+liftOffset-LEG_CENTER_DEG)*CRAWL_LIFT_DIRECTION[leg]));
       angles[leg]=constrain(yaw,LEG_ROTATION_MIN_DEG,LEG_ROTATION_MAX_DEG);
       angles[leg+4]=constrain(lift,LEG_LIFT_MIN_DEG,LEG_LIFT_MAX_DEG);
     }

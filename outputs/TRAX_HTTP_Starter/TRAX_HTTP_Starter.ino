@@ -19,16 +19,19 @@
 
 constexpr uint32_t COMMAND_TIMEOUT_MS = 600;
 constexpr uint32_t CRAWL_UPDATE_MS=30;
-constexpr uint32_t CAR_POSE_STEP_MS=240;
+constexpr int CRAWL_SETTLE_STEP_DEG=9;
+constexpr uint32_t CAR_CENTER_STEP_MS=240;
+constexpr uint32_t POSE_STEP_MS[3]={180,150,180};
 constexpr uint8_t CAR_POSE_STEPS=12;
-constexpr uint32_t CAR_STEERING_STEP_MS=50;
+constexpr uint32_t CAR_STEERING_STEP_MS=25;
 constexpr int CAR_STEERING_MAX_DEG=15;
 constexpr int CAR_YAW_BASE[4]={140,57,135,43};
 constexpr int CAR_LOW_HEIGHT_OFFSET_DEG=-24;
 constexpr int CAR_HIGH_HEIGHT_OFFSET_DEG=LEG_LIFT_MAX_DEG-LEG_CENTER_DEG;
 static_assert(LEG_CENTER_DEG-CAR_HIGH_HEIGHT_OFFSET_DEG>=LEG_LIFT_MIN_DEG,
               "Mirrored high ride height must stay within the lift range");
-constexpr uint32_t CAR_HEIGHT_SETTLE_MS=500;
+constexpr uint32_t CAR_HEIGHT_STEP_MS=50,CAR_HEIGHT_SETTLE_MS=200;
+constexpr int CAR_HEIGHT_STEP_DEG=6,POSE_LIFT_OFFSET_DEG=-45;
 class TRAXWebServer : public WebServer {
 public:
   TRAXWebServer():WebServer(80){}
@@ -40,6 +43,7 @@ bool pcaReady=false, mpuPresent=false, armed=false, services=false, updating=fal
 bool crawlArmed=false,crawlMoving=false;
 int crawlStraightTrim=0;
 bool carArmed=false,carReady=false;
+bool poseChanging=false,carHeightChanging=false;
 bool carTestedPulses=false;
 uint8_t carPoseStep=0;
 uint8_t carCenterChannel=0;
@@ -48,8 +52,10 @@ int carSteeringOffset=0;
 int carYaw[4]={};
 uint8_t carNextSteerLeg=0;
 int carHeightLevel=0;
+int carLiftOffset=0;
 uint32_t carHeightAt=0;
 CrawlGait crawlGait;
+int crawlAngles[8]={};
 uint32_t crawlPoseAt=0;
 int legPrescale=0;
 int throttle=0, steer=0;
@@ -78,6 +84,7 @@ void disarm() {
   armed=crawlArmed=crawlMoving=false; throttle=steer=0; lease=""; sequence=0;
   crawlStraightTrim=0;
   carArmed=carReady=false;
+  poseChanging=carHeightChanging=false;
   carTestedPulses=false;
   recordCalEnd("disarmed");calibrationLease="";calibrationPulse=calibrationWheelHeld=calibrationWheelWrap=false;
   legJogPending=false;
@@ -116,6 +123,7 @@ bool writeCrawlPose(uint32_t elapsed) {
   crawlGait.pose(elapsed,throttle,steer,angles,crawlStraightTrim);
   for (int channel=0;channel<8;channel++) {
     if (!writeLegAngle(channel,angles[channel])) return false;
+    crawlAngles[channel]=angles[channel];
   }
   return true;
 }
@@ -126,22 +134,36 @@ bool startCrawl(const CrawlPattern& pattern) {
   return writeCrawlPose(0);
 }
 bool crawlTick(uint32_t now) {
+  if (poseChanging) return true;
   const bool moving=throttle!=0 || steer!=0;
-  if (!moving && !crawlMoving && !crawlGait.settling()) return true;
-  const bool changed=moving!=crawlMoving;
   const uint32_t elapsed=now-crawlPoseAt;
-  if (!changed && elapsed<CRAWL_UPDATE_MS) return true;
+  if (!moving && !crawlMoving) return true;
+  if (crawlMoving && elapsed<CRAWL_UPDATE_MS) return true;
   crawlPoseAt=now;
-  if (!writeCrawlPose(changed?0:constrain(elapsed,uint32_t(0),2*CRAWL_UPDATE_MS))) return false;
-  crawlMoving=moving;
+  if (moving) {
+    if (!writeCrawlPose(crawlMoving?constrain(elapsed,uint32_t(0),2*CRAWL_UPDATE_MS):0))return false;
+    crawlMoving=true;
+    return true;
+  }
+  crawlMoving=false;
+  for (int channel=0;channel<8;channel++) {
+    const int target=crawlStanceAngle(channel);
+    if (crawlAngles[channel]==target) continue;
+    crawlAngles[channel]+=constrain(target-crawlAngles[channel],-CRAWL_SETTLE_STEP_DEG,CRAWL_SETTLE_STEP_DEG);
+    if (!writeLegAngle(channel,crawlAngles[channel])) return false;
+    crawlMoving|=crawlAngles[channel]!=target;
+  }
+  if (!crawlMoving) crawlGait=CrawlGait{*crawlGait.pattern};
   return true;
 }
 bool startCar() {
   if (!prepareLegPose()) return false;
+  poseChanging=true;
   carCenterChannel=0;
   carPoseStep=0;
   carPoseAt=millis();
   carHeightLevel=0;
+  carLiftOffset=0;
   carSteeringOffset=0;
   carNextSteerLeg=0;
   return true;
@@ -158,7 +180,20 @@ bool writeCarLift(int offset) {
   return true;
 }
 bool carDriveReady() {
-  return carReady && (carHeightLevel==0 || uint32_t(millis()-carHeightAt)>=CAR_HEIGHT_SETTLE_MS);
+  return carReady && !carHeightChanging && !poseChanging;
+}
+bool carHeightTick(uint32_t now) {
+  if (!carHeightChanging) return false;
+  const int target=carHeightLevel>0?CAR_HIGH_HEIGHT_OFFSET_DEG:carHeightLevel<0?CAR_LOW_HEIGHT_OFFSET_DEG:0;
+  const uint32_t elapsed=now-carHeightAt;
+  if (carLiftOffset==target) {
+    if (elapsed>=CAR_HEIGHT_SETTLE_MS)carHeightChanging=false;
+  } else if (elapsed>=CAR_HEIGHT_STEP_MS) {
+    const int step=constrain(target-carLiftOffset,-CAR_HEIGHT_STEP_DEG,CAR_HEIGHT_STEP_DEG);
+    if (writeCarLift(carLiftOffset+step))carLiftOffset+=step;
+    carHeightAt=now;
+  }
+  return true;
 }
 void carSteeringTick(uint32_t now) {
   if(!carDriveReady()||uint32_t(now-carPoseAt)<CAR_STEERING_STEP_MS)return;
@@ -175,30 +210,36 @@ void carSteeringTick(uint32_t now) {
   }
 }
 void carTick(uint32_t now) {
-  if(carReady){carSteeringTick(now);return;}
-  if (uint32_t(now-carPoseAt)<CAR_POSE_STEP_MS) return;
+  if(carHeightTick(now))return;
+  if(!poseChanging){carSteeringTick(now);return;}
   if (carCenterChannel<8) {
+    if (uint32_t(now-carPoseAt)<CAR_CENTER_STEP_MS) return;
     if (!writeLegAngle(carCenterChannel,LEG_CENTER_DEG))return;
     carCenterChannel++;
     carPoseAt=now;
     return;
   }
+  const uint32_t wait=carPoseStep==0?POSE_STEP_MS[2]:POSE_STEP_MS[(carPoseStep-1)%3];
+  if (uint32_t(now-carPoseAt)<wait) return;
   if (carPoseStep==CAR_POSE_STEPS) {
-    carReady=true;
+    poseChanging=false;
+    carReady=carArmed;
+    crawlPoseAt=now;
+    for(int ch=0;ch<8;ch++)crawlAngles[ch]=crawlStanceAngle(ch);
     return;
   }
-  // TRAX yaw channels 0–3 and lift channels 4–7 are BL, FL, FR, BR.
+  // The CyberCrawler transitions FR, BR, BL, FL into Car and reverses the order out of Car.
   constexpr uint8_t order[4]={2,3,0,1};
-  // Stagger lift, yaw, and lowering commands to reduce simultaneous servo startup load.
-  if (carPoseStep<4) {
-    if (!writeCarLiftAngle(carPoseStep,CAR_LOW_HEIGHT_OFFSET_DEG)) return;
-  } else if (carPoseStep<8) {
-    const int leg=order[carPoseStep-4];
-    if (!writeLegAngle(leg,CAR_YAW_BASE[leg])) return;
-    carYaw[leg]=CAR_YAW_BASE[leg];
-  } else {
-    if (!writeCarLiftAngle(carPoseStep-8,0)) return;
-  }
+  const int index=carPoseStep/3;
+  const int leg=order[carArmed?index:3-index];
+  const int step=carPoseStep%3;
+  if (step==0) {
+    if (!writeCarLiftAngle(leg,POSE_LIFT_OFFSET_DEG))return;
+  } else if (step==1) {
+    const int angle=carArmed?CAR_YAW_BASE[leg]:crawlStanceAngle(leg);
+    if (!writeLegAngle(leg,angle))return;
+    carYaw[leg]=angle;
+  } else if (!writeLegAngle(leg+4,carArmed?LEG_CENTER_DEG:crawlStanceAngle(leg+4)))return;
   carPoseStep++;
   carPoseAt=now;
 }
@@ -323,6 +364,8 @@ void safetyTick() {
   if (armed && (WiFi.status()!=WL_CONNECTED || updating ||
                 uint32_t(millis()-lastCommand)>=COMMAND_TIMEOUT_MS)) {
     disarm(); Serial.println("Safety stop: command lease expired / link lost");
+  } else if (armed && poseChanging) {
+    carTick(millis());
   } else if (armed && crawlArmed) {
     crawlTick(millis());
   } else if (armed && carArmed) {
@@ -351,6 +394,10 @@ bool applyDrive(int straightTrim) {
   if (!armed || !pcaReady || (!wheelsCalibrated&&!tested)) return false;
   int left=constrain(throttle+steer,-40,40);
   int right=constrain(throttle-steer,-40,40);
+  if (carArmed && throttle==0 && steer!=0) {
+    // Wait for counter-steering to come back to center before a wheel-driven pivot.
+    for (int leg=0;leg<4;leg++) if (carYaw[leg]!=CAR_YAW_BASE[leg]) {left=right=0;break;}
+  }
   if (carArmed && !tested && steer==0 && throttle!=0 && straightTrim!=0) {
     int &faster=straightTrim>0?left:right;
     int &slower=straightTrim>0?right:left;
@@ -401,7 +448,7 @@ void reply() {
   wifi_ps_type_t ps=WIFI_PS_NONE;
   bool psKnown=esp_wifi_get_ps(&ps)==ESP_OK;
   const esp_reset_reason_t resetReason=esp_reset_reason();
-  json="{\"version\":68,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
+  json="{\"version\":69,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
     ",\"httpListening\":"+String(server.listening()?"true":"false")+
     ",\"uptimeMs\":"+String(millis())+",\"rssi\":"+String(WiFi.RSSI())+
     ",\"resetReason\":"+String(int(resetReason))+
@@ -409,6 +456,8 @@ void reply() {
     ",\"armed\":"+String(armed?"true":"false")+
     ",\"mode\":\""+String(armed?(crawlArmed?"crawl":carArmed?"car":"wheels"):"none")+"\""+
     ",\"crawlGait\":\""+String(crawlArmed?crawlGait.pattern->name:"")+"\""+
+    ",\"crawlSettling\":"+String(crawlArmed&&crawlMoving&&!throttle&&!steer?"true":"false")+
+    ",\"poseChanging\":"+String(poseChanging?"true":"false")+
     ",\"carReady\":"+String(carDriveReady()?"true":"false")+
     ",\"carTestedPulses\":"+String(carTestedPulses?"true":"false")+
     ",\"carCenteredJoints\":"+String(carArmed?carCenterChannel:0)+
@@ -440,11 +489,7 @@ void setupRoutes() {
     if ((crawl || car) && server.arg("ready")!="yes") {error(400,"Secure the horns and clear space before arming the legs");return;}
     const CrawlPattern* pattern=&CRAWL_PATTERNS[0];
     if (crawl && server.hasArg("gait")) {
-      const String gait=server.arg("gait");
-      pattern=nullptr;
-      for (const auto& entry:CRAWL_PATTERNS) {
-        if (gait==entry.name) {pattern=&entry;break;}
-      }
+      pattern=findCrawlPattern(server.arg("gait").c_str());
       if (!pattern) {error(400,"Invalid crawl gait");return;}
     }
     int result=0;
@@ -469,11 +514,18 @@ void setupRoutes() {
   server.on("/api/drive",HTTP_POST,[]{
     safetyTick(); int t,s,n,trim=15,height=0,crawlTrim=0,axle=0;
     const bool hasCrawlTrim=server.hasArg("crawlTrim");
+    const bool heightCommand=server.hasArg("height"),switchMode=server.hasArg("mode"),changeGait=server.hasArg("gait");
+    const String targetMode=switchMode?server.arg("mode"):"";
+    const CrawlPattern* pattern=changeGait?findCrawlPattern(server.arg("gait").c_str()):nullptr;
     if (!integerArg("t",t,-40,40)||!integerArg("s",s,-40,40)||
         (server.hasArg("trim")&&!integerArg("trim",trim,-50,50))||
         (server.hasArg("axle")&&!integerArg("axle",axle,-CAR_STEERING_MAX_DEG,CAR_STEERING_MAX_DEG))||
-        (server.hasArg("height")&&(!integerArg("height",height,-1,1)||height==0||t!=0||s!=0))||
+        (heightCommand&&!integerArg("height",height,-1,1))||
         !integerArg("seq",n,1,9999999)) {disarm();error(400,"Invalid command");return;}
+    if (((heightCommand||switchMode||changeGait)&&(t!=0||s!=0))||
+        (heightCommand&&(switchMode||changeGait))||
+        (switchMode&&targetMode!="crawl"&&targetMode!="car")||
+        (changeGait&&(!pattern||targetMode=="car"))) {error(400,"Invalid pose or gait command");return;}
     const int crawlTrimLimit=t<0?CRAWL_MAX_BACKWARD_TRIM:CRAWL_MAX_FORWARD_TRIM;
     if(hasCrawlTrim&&!integerArg("crawlTrim",crawlTrim,-crawlTrimLimit,crawlTrimLimit)){
       disarm();error(400,"Invalid crawl trim");return;
@@ -483,23 +535,46 @@ void setupRoutes() {
     safetyTick();
     if (!armed || server.arg("lease")!=lease) result=403;
     else if (uint32_t(n)<=sequence) result=409;
-    else if (height && (!carArmed || !carDriveReady() || throttle!=0 || steer!=0)) result=409;
+    else if ((heightCommand||switchMode||changeGait)&&
+             (poseChanging||carHeightChanging||throttle!=0||steer!=0||crawlMoving)) result=409;
+    else if ((heightCommand&&!carArmed)||(switchMode&&!(crawlArmed||carArmed))||
+             (switchMode&&(carArmed==(targetMode=="car")))||
+             (changeGait&&!switchMode&&!crawlArmed)) result=409;
     else {
     sequence=n;lastCommand=millis();
-    if (height) {
-      if (height!=carHeightLevel) {
-        const int offset=height>0?CAR_HIGH_HEIGHT_OFFSET_DEG:CAR_LOW_HEIGHT_OFFSET_DEG;
-        if (!writeCarLift(offset)) result=503;
-        else {
-          carHeightLevel=height;
-          carHeightAt=millis();
-        }
+    if (switchMode) {
+      if (carArmed && !applyDrive(0)) result=503;
+      else {
+        const bool enteringCar=targetMode=="car";
+        carHeightChanging=carArmed&&carLiftOffset!=0;
+        if (enteringCar) carLiftOffset=0;
+        carHeightLevel=0;
+        carHeightAt=lastCommand;
+        carArmed=enteringCar;
+        crawlArmed=!enteringCar;
+        carReady=false;
+        carTestedPulses=enteringCar;
+        carSteeringOffset=0;
+        carNextSteerLeg=0;
+        poseChanging=true;
+        carCenterChannel=8;
+        carPoseStep=0;
+        carPoseAt=lastCommand;
+        crawlGait=CrawlGait{pattern?*pattern:*crawlGait.pattern};
       }
-    } else if (carArmed && (!carDriveReady() || (!wheelsCalibrated&&!carTestedPulses))) {
+    } else if (changeGait) {
+      crawlGait=CrawlGait{*pattern};
+    } else if (heightCommand) {
+      if (height!=carHeightLevel) {
+        carHeightLevel=height;
+        carHeightAt=lastCommand;
+        carHeightChanging=true;
+      }
+    } else if (poseChanging || (carArmed && (!carDriveReady() || (!wheelsCalibrated&&!carTestedPulses)))) {
       throttle=steer=0;
     } else {
       throttle=t;steer=s;
-      if(carArmed)carSteeringOffset=axle;
+      if(carArmed)carSteeringOffset=!t&&s?0:axle;
       if(crawlArmed) crawlStraightTrim=hasCrawlTrim?crawlTrim:(t<0?CRAWL_BACKWARD_TRIM:CRAWL_FORWARD_TRIM);
       if (!(crawlArmed?crawlTick(lastCommand):applyDrive(trim))) result=503;
     }
@@ -540,7 +615,7 @@ void networkTick() {
   }
 }
 void setup() {
-  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v68");
+  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v69");
   motorMutex=xSemaphoreCreateRecursiveMutex();
   if (!motorMutex) {Serial.println("Fatal: safety mutex allocation failed");while(true)delay(1000);}
   Wire.begin(13,14,100000);Wire.setTimeOut(10);probeBus();
