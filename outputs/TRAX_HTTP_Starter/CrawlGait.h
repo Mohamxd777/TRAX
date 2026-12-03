@@ -52,17 +52,22 @@ struct CrawlGait {
     return copysignf(magnitude,axis);
   }
 
-  // CyberCrawlerMPY's stance and swing trajectories, with TRAX joint trims.
+  // CyberCrawlerMPY's stance curve and footfall order, with a longer clearance window on TRAX.
   // https://github.com/Teraen/CyberCrawlerMPY/tree/main/CyberCrawler
   void pose(uint32_t elapsedMs,int throttle,int steer,int (&angles)[8],int straightTrim=0) {
-    constexpr float cycleSeconds=0.8f;
+    constexpr float minimumSwingSeconds=0.40f;
+    constexpr float maximumCadence=1.25f;
+    constexpr float liftRamp=0.32f;
+    constexpr float yawLead=0.18f;
     const float stanceFraction=1.0f-pattern->swing;
     constexpr float yawHalfTravel=50.0f;
     constexpr float pi=3.14159265f;
     const float dt=float(elapsedMs)/1000.0f;
     forward+=constrain(normalizedInput(throttle)-forward,-3.0f*dt,3.0f*dt);
     turn+=constrain(-normalizedInput(steer)-turn,-4.0f*dt,4.0f*dt);
-    phase+=(dt/cycleSeconds)*sqrtf(forward*forward+turn*turn);
+    const float speed=fminf(sqrtf(forward*forward+turn*turn),1.0f);
+    const float cadence=fminf(maximumCadence,pattern->swing/minimumSwingSeconds)*sqrtf(speed);
+    phase+=dt*cadence;
     const bool reversingSwing=turn<-0.01f;
     // Keep the front-right leg's phase continuous when its offset changes.
     if (reversingSwing!=reverseSwing) {
@@ -87,11 +92,19 @@ struct CrawlGait {
       if(throttle!=0&&steer==0&&straightTrim!=0&&left==(straightTrim>0)){
         stride*=1.0f-fabsf(float(straightTrim))/100.0f;
       }
-      const float trajectory=yawHalfTravel*cosf(pi*sqrtf(step))*(swinging?-1.0f:1.0f);
-      const float liftOffset=swinging?liftTravel[leg]*sinf(pi*step):0.0f;
-      const int yaw=CRAWL_YAW_CENTER[leg]+int(roundf(trajectory*stride*(left?-1.0f:1.0f)));
+      float yaw;
+      float liftOffset=0.0f;
+      if (swinging) {
+        const float liftProgress=fminf(fminf(step,1.0f-step)/liftRamp,1.0f);
+        const float yawProgress=constrain((step-yawLead)/(1.0f-2.0f*yawLead),0.0f,1.0f);
+        liftOffset=liftTravel[leg]*0.5f*(1.0f-cosf(pi*liftProgress));
+        yaw=-cosf(pi*yawProgress);
+      } else {
+        yaw=cosf(pi*sqrtf(step));
+      }
+      const int yawAngle=CRAWL_YAW_CENTER[leg]+int(roundf(yawHalfTravel*yaw*stride*(left?-1.0f:1.0f)));
       const int lift=LEG_CENTER_DEG+int(roundf((CRAWL_LIFT_BASE_DEG+liftOffset-LEG_CENTER_DEG)*CRAWL_LIFT_DIRECTION[leg]));
-      angles[leg]=constrain(yaw,LEG_ROTATION_MIN_DEG,LEG_ROTATION_MAX_DEG);
+      angles[leg]=constrain(yawAngle,LEG_ROTATION_MIN_DEG,LEG_ROTATION_MAX_DEG);
       angles[leg+4]=constrain(lift,LEG_LIFT_MIN_DEG,LEG_LIFT_MAX_DEG);
     }
   }

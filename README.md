@@ -23,7 +23,7 @@ python outputs/tests/test_network.py
 
 Use **Switch to Crawl** or **Switch to Car** while armed and stationary. TRAX stops the wheels and lifts, turns, then lowers each leg before taking another drive command. The live transition takes about two seconds at normal height. Stop disarms the robot and cancels any transition.
 
-Choose a gait before arming or between moves. Single and Walk use the same one-leg sequence in the [original CyberCrawler firmware](https://github.com/Teraen/CyberCrawlerMPY). Ripple uses a different one-leg sequence and Trot lifts diagonal pairs. The speed slider controls gait cadence and stride. Hold Left or Right to turn in place with the selected gait, or hold a forward diagonal to crawl along an arc. TRAX uses the original stance and swing curves with its own joint and straight-line trims. The gait calculation runs without IMU leveling.
+Choose a gait before arming or between moves. Single and Walk use the same one-leg sequence in the [original CyberCrawler firmware](https://github.com/Teraen/CyberCrawlerMPY). Ripple uses a different one-leg sequence and Trot lifts diagonal pairs. The speed slider controls gait cadence and stride. Hold Left or Right to turn in place with the selected gait, or hold a forward diagonal to crawl along an arc. TRAX keeps the original footfall order and stance curve, with a minimum 400 ms swing window for lifting, returning, and planting each foot. The gait calculation runs without IMU leveling.
 
 ## Car
 

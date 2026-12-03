@@ -40,7 +40,7 @@ public:
 TRAXWebServer server;
 Adafruit_PWMServoDriver pwm(0x40, Wire);
 bool pcaReady=false, mpuPresent=false, armed=false, services=false, updating=false;
-bool crawlArmed=false,crawlMoving=false;
+bool crawlArmed=false,crawlMoving=false,crawlParking=false;
 int crawlStraightTrim=0;
 bool carArmed=false,carReady=false;
 bool poseChanging=false,carHeightChanging=false;
@@ -81,7 +81,7 @@ bool allOff() {
 #include "CalibrationAudit.h"
 void disarm() {
   MotorLock lock;
-  armed=crawlArmed=crawlMoving=false; throttle=steer=0; lease=""; sequence=0;
+  armed=crawlArmed=crawlMoving=crawlParking=false; throttle=steer=0; lease=""; sequence=0;
   crawlStraightTrim=0;
   carArmed=carReady=false;
   poseChanging=carHeightChanging=false;
@@ -122,6 +122,7 @@ bool writeCrawlPose(uint32_t elapsed) {
   int angles[8];
   crawlGait.pose(elapsed,throttle,steer,angles,crawlStraightTrim);
   for (int channel=0;channel<8;channel++) {
+    if (elapsed && angles[channel]==crawlAngles[channel]) continue;
     if (!writeLegAngle(channel,angles[channel])) return false;
     crawlAngles[channel]=angles[channel];
   }
@@ -138,22 +139,28 @@ bool crawlTick(uint32_t now) {
   const bool moving=throttle!=0 || steer!=0;
   const uint32_t elapsed=now-crawlPoseAt;
   if (!moving && !crawlMoving) return true;
+  if (!moving) crawlParking=true;
   if (crawlMoving && elapsed<CRAWL_UPDATE_MS) return true;
   crawlPoseAt=now;
-  if (moving) {
+  if (!crawlParking) {
     if (!writeCrawlPose(crawlMoving?constrain(elapsed,uint32_t(0),2*CRAWL_UPDATE_MS):0))return false;
     crawlMoving=true;
     return true;
   }
   crawlMoving=false;
-  for (int channel=0;channel<8;channel++) {
+  // Plant lifted feet before returning the rotators to the centered stance.
+  bool feetPlanted=true;
+  for (int ch=4;ch<8;ch++) feetPlanted&=crawlAngles[ch]==crawlStanceAngle(ch);
+  const int first=feetPlanted?0:4;
+  for (int channel=first;channel<first+4;channel++) {
     const int target=crawlStanceAngle(channel);
     if (crawlAngles[channel]==target) continue;
     crawlAngles[channel]+=constrain(target-crawlAngles[channel],-CRAWL_SETTLE_STEP_DEG,CRAWL_SETTLE_STEP_DEG);
     if (!writeLegAngle(channel,crawlAngles[channel])) return false;
     crawlMoving|=crawlAngles[channel]!=target;
   }
-  if (!crawlMoving) crawlGait=CrawlGait{*crawlGait.pattern};
+  if (!feetPlanted) {crawlMoving=true;return true;}
+  if (!crawlMoving) {crawlGait=CrawlGait{*crawlGait.pattern};crawlParking=false;}
   return true;
 }
 bool startCar() {
@@ -448,7 +455,7 @@ void reply() {
   wifi_ps_type_t ps=WIFI_PS_NONE;
   bool psKnown=esp_wifi_get_ps(&ps)==ESP_OK;
   const esp_reset_reason_t resetReason=esp_reset_reason();
-  json="{\"version\":69,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
+  json="{\"version\":70,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
     ",\"httpListening\":"+String(server.listening()?"true":"false")+
     ",\"uptimeMs\":"+String(millis())+",\"rssi\":"+String(WiFi.RSSI())+
     ",\"resetReason\":"+String(int(resetReason))+
@@ -456,7 +463,7 @@ void reply() {
     ",\"armed\":"+String(armed?"true":"false")+
     ",\"mode\":\""+String(armed?(crawlArmed?"crawl":carArmed?"car":"wheels"):"none")+"\""+
     ",\"crawlGait\":\""+String(crawlArmed?crawlGait.pattern->name:"")+"\""+
-    ",\"crawlSettling\":"+String(crawlArmed&&crawlMoving&&!throttle&&!steer?"true":"false")+
+    ",\"crawlSettling\":"+String(crawlArmed&&crawlParking?"true":"false")+
     ",\"poseChanging\":"+String(poseChanging?"true":"false")+
     ",\"carReady\":"+String(carDriveReady()?"true":"false")+
     ",\"carTestedPulses\":"+String(carTestedPulses?"true":"false")+
@@ -615,7 +622,7 @@ void networkTick() {
   }
 }
 void setup() {
-  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v69");
+  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v70");
   motorMutex=xSemaphoreCreateRecursiveMutex();
   if (!motorMutex) {Serial.println("Fatal: safety mutex allocation failed");while(true)delay(1000);}
   Wire.begin(13,14,100000);Wire.setTimeOut(10);probeBus();

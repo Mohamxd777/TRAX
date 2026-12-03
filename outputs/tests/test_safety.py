@@ -63,7 +63,7 @@ constexpr int CAR_LOW_HEIGHT_OFFSET_DEG=-24;
 constexpr uint32_t CAR_HEIGHT_STEP_MS=50,CAR_HEIGHT_SETTLE_MS=200;
 constexpr int CAR_HEIGHT_STEP_DEG=6,POSE_LIFT_OFFSET_DEG=-45;
 bool pcaReady=false,mpuPresent=false,armed=false,updating=false;
-bool crawlArmed=false,crawlMoving=false;
+bool crawlArmed=false,crawlMoving=false,crawlParking=false;
 int crawlStraightTrim=0;
 bool carArmed=false,carReady=false;
 bool poseChanging=false,carHeightChanging=false;
@@ -146,7 +146,7 @@ int main(){
  const int stanceYaw[4]={90,102,90,90};
  for(int leg=0;leg<4;leg++)assert(angles[leg]==stanceYaw[leg]&&angles[4+leg]==stanceAngles[leg]);
  forward.pose(30,40,0,angles);
- assert(fabsf(forward.forward-0.09f)<0.00001f&&fabsf(forward.phase-0.003375f)<0.00001f);
+ assert(fabsf(forward.forward-0.09f)<0.00001f&&fabsf(forward.phase-0.005625f)<0.00001f);
  forward=CrawlGait{};
  bool lifted[4]={};
  for(int frame=0;frame<160;frame++){
@@ -175,15 +175,15 @@ int main(){
      };
      const int initialYaw=sample(0.0f);
      assert(angles[leg+4]==stanceAngles[leg]);
-     assert(sample(0.15f)!=initialYaw);
-     assert(abs(angles[leg+4]-stanceAngles[leg])>=20);
-     const int midYaw=sample(0.25f);
-     assert(midYaw==stanceYaw[leg]);
-     sample(0.5f);
-     assert(abs(angles[leg+4]-stanceAngles[leg])==((leg==1||leg==3)?60:45));
+     assert(sample(0.18f)==initialYaw);
+     assert(abs(angles[leg+4]-stanceAngles[leg])>=25);
+     const int midYaw=sample(0.50f);
+     assert(midYaw==stanceYaw[leg]&&abs(angles[leg+4]-stanceAngles[leg])==((leg==1||leg==3)?60:45));
+     const int returnYaw=sample(0.82f);
+     assert(abs(angles[leg+4]-stanceAngles[leg])>=25);
      const int finalYaw=sample(1.0f);
      assert(angles[leg+4]==stanceAngles[leg]);
-     assert(initialYaw+finalYaw==2*midYaw&&abs(finalYaw-initialYaw)==100);
+     assert(returnYaw==finalYaw&&initialYaw+finalYaw==2*midYaw&&abs(finalYaw-initialYaw)==100);
    }
  }
  // Sample each quarter-cycle's midpoint. Bits correspond to BL, FL, FR, BR.
@@ -194,6 +194,12 @@ int main(){
    {{10,10,5,5},{5,5,10,10}}, // Trot
  };
  for(int pattern=0;pattern<4;pattern++){
+   CrawlGait fast{CRAWL_PATTERNS[pattern]},slow{CRAWL_PATTERNS[pattern]};
+   fast.forward=1.0f;
+   slow.forward=CrawlGait::normalizedInput(10);
+   fast.pose(100,40,0,angles);slow.pose(100,10,0,angles);
+   const float swingSeconds=0.1f*fast.pattern->swing/fast.phase;
+   assert(fabsf(swingSeconds-0.4f)<0.00001f&&slow.phase>0&&slow.phase<fast.phase);
    for(int reversed=0;reversed<2;reversed++){
      CrawlGait gait{CRAWL_PATTERNS[pattern]};
      gait.turn=reversed?-1.0f:0.0f;
@@ -418,7 +424,13 @@ int main(){
  server.args["t"]="0";server.args["seq"]="2";server.args["mode"]="car";
  server.call("/api/drive");assert(server.code==409&&!poseChanging&&crawlArmed);
  server.args.erase("mode");server.call("/api/drive");assert(server.code==200&&crawlMoving);
- for(int i=0;i<8;i++){now+=CRAWL_UPDATE_MS;safetyTick();}
+ for(int i=0;i<16&&crawlParking;i++){
+   bool hasLiftedFoot=false;
+   for(int ch=4;ch<8;ch++)hasLiftedFoot|=crawlAngles[ch]!=crawlStanceAngle(ch);
+   const auto writes=pwm.channels.size();
+   now+=CRAWL_UPDATE_MS;safetyTick();
+   if(hasLiftedFoot)for(size_t k=writes;k<pwm.channels.size();k++)assert(pwm.channels[k]>=4&&pwm.channels[k]<8);
+ }
  assert(!crawlMoving&&armed);
  for(int ch=0;ch<8;ch++)assert(readPCAWord(0x08+4*ch)==ticksAt(legAnglePulseUs(crawlStanceAngle(ch))));
  server.args["seq"]="3";server.args["gait"]="trot";server.call("/api/drive");
