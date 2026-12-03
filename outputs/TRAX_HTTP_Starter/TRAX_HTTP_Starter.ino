@@ -21,6 +21,9 @@ constexpr uint32_t COMMAND_TIMEOUT_MS = 600;
 constexpr uint32_t CRAWL_UPDATE_MS=30;
 constexpr uint32_t CAR_POSE_STEP_MS=240;
 constexpr uint8_t CAR_POSE_STEPS=12;
+constexpr uint32_t CAR_STEERING_STEP_MS=50;
+constexpr int CAR_STEERING_MAX_DEG=15;
+constexpr int CAR_YAW_BASE[4]={140,57,135,43};
 constexpr int CAR_LOW_HEIGHT_OFFSET_DEG=-24;
 constexpr int CAR_HIGH_HEIGHT_OFFSET_DEG=LEG_LIFT_MAX_DEG-LEG_CENTER_DEG;
 static_assert(LEG_CENTER_DEG-CAR_HIGH_HEIGHT_OFFSET_DEG>=LEG_LIFT_MIN_DEG,
@@ -41,6 +44,9 @@ bool carTestedPulses=false;
 uint8_t carPoseStep=0;
 uint8_t carCenterChannel=0;
 uint32_t carPoseAt=0;
+int carSteeringOffset=0;
+int carYaw[4]={};
+uint8_t carNextSteerLeg=0;
 int carHeightLevel=0;
 uint32_t carHeightAt=0;
 CrawlGait crawlGait;
@@ -136,6 +142,8 @@ bool startCar() {
   carPoseStep=0;
   carPoseAt=millis();
   carHeightLevel=0;
+  carSteeringOffset=0;
+  carNextSteerLeg=0;
   return true;
 }
 bool writeCarLiftAngle(int leg,int offset) {
@@ -152,8 +160,23 @@ bool writeCarLift(int offset) {
 bool carDriveReady() {
   return carReady && (carHeightLevel==0 || uint32_t(millis()-carHeightAt)>=CAR_HEIGHT_SETTLE_MS);
 }
+void carSteeringTick(uint32_t now) {
+  if(!carDriveReady()||uint32_t(now-carPoseAt)<CAR_STEERING_STEP_MS)return;
+  // CyberCrawler vehicle mode offsets the front and rear yaw servos in opposite directions.
+  constexpr int steeringDirection[4]={1,-1,-1,1};
+  for(int i=0;i<4;i++){
+    const int leg=(carNextSteerLeg+i)%4;
+    const int angle=CAR_YAW_BASE[leg]+steeringDirection[leg]*carSteeringOffset;
+    if(carYaw[leg]==angle)continue;
+    if(writeLegAngle(leg,angle))carYaw[leg]=angle;
+    carNextSteerLeg=(leg+1)%4;
+    carPoseAt=now;
+    return;
+  }
+}
 void carTick(uint32_t now) {
-  if (carReady || uint32_t(now-carPoseAt)<CAR_POSE_STEP_MS) return;
+  if(carReady){carSteeringTick(now);return;}
+  if (uint32_t(now-carPoseAt)<CAR_POSE_STEP_MS) return;
   if (carCenterChannel<8) {
     if (!writeLegAngle(carCenterChannel,LEG_CENTER_DEG))return;
     carCenterChannel++;
@@ -166,13 +189,13 @@ void carTick(uint32_t now) {
   }
   // TRAX yaw channels 0–3 and lift channels 4–7 are BL, FL, FR, BR.
   constexpr uint8_t order[4]={2,3,0,1};
-  constexpr int yaw[4]={140,57,135,43};
   // Stagger lift, yaw, and lowering commands to reduce simultaneous servo startup load.
   if (carPoseStep<4) {
     if (!writeCarLiftAngle(carPoseStep,CAR_LOW_HEIGHT_OFFSET_DEG)) return;
   } else if (carPoseStep<8) {
     const int leg=order[carPoseStep-4];
-    if (!writeLegAngle(leg,yaw[leg])) return;
+    if (!writeLegAngle(leg,CAR_YAW_BASE[leg])) return;
+    carYaw[leg]=CAR_YAW_BASE[leg];
   } else {
     if (!writeCarLiftAngle(carPoseStep-8,0)) return;
   }
@@ -378,7 +401,7 @@ void reply() {
   wifi_ps_type_t ps=WIFI_PS_NONE;
   bool psKnown=esp_wifi_get_ps(&ps)==ESP_OK;
   const esp_reset_reason_t resetReason=esp_reset_reason();
-  json="{\"version\":66,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
+  json="{\"version\":67,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
     ",\"httpListening\":"+String(server.listening()?"true":"false")+
     ",\"uptimeMs\":"+String(millis())+",\"rssi\":"+String(WiFi.RSSI())+
     ",\"resetReason\":"+String(int(resetReason))+
@@ -434,10 +457,11 @@ void setupRoutes() {
   // STOP invalidates the lease, so queued commands cannot restart motion.
   server.on("/api/stop",HTTP_POST,[]{disarmBecause(requestStopReason());reply();});
   server.on("/api/drive",HTTP_POST,[]{
-    safetyTick(); int t,s,n,trim=15,height=0,crawlTrim=0;
+    safetyTick(); int t,s,n,trim=15,height=0,crawlTrim=0,axle=0;
     const bool hasCrawlTrim=server.hasArg("crawlTrim");
     if (!integerArg("t",t,-40,40)||!integerArg("s",s,-40,40)||
         (server.hasArg("trim")&&!integerArg("trim",trim,-50,50))||
+        (server.hasArg("axle")&&!integerArg("axle",axle,-CAR_STEERING_MAX_DEG,CAR_STEERING_MAX_DEG))||
         (server.hasArg("height")&&(!integerArg("height",height,-1,1)||height==0||t!=0||s!=0))||
         !integerArg("seq",n,1,9999999)) {disarm();error(400,"Invalid command");return;}
     const int crawlTrimLimit=t<0?CRAWL_MAX_BACKWARD_TRIM:CRAWL_MAX_FORWARD_TRIM;
@@ -465,6 +489,7 @@ void setupRoutes() {
       throttle=steer=0;
     } else {
       throttle=t;steer=s;
+      if(carArmed)carSteeringOffset=axle;
       if(crawlArmed) crawlStraightTrim=hasCrawlTrim?crawlTrim:(t<0?CRAWL_BACKWARD_TRIM:CRAWL_FORWARD_TRIM);
       if (!(crawlArmed?crawlTick(lastCommand):applyDrive(trim))) result=503;
     }
@@ -505,7 +530,7 @@ void networkTick() {
   }
 }
 void setup() {
-  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v66");
+  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v67");
   motorMutex=xSemaphoreCreateRecursiveMutex();
   if (!motorMutex) {Serial.println("Fatal: safety mutex allocation failed");while(true)delay(1000);}
   Wire.begin(13,14,100000);Wire.setTimeOut(10);probeBus();

@@ -19,4 +19,6 @@ python outputs/tests/test_safety.py
 python outputs/tests/test_network.py
 ```
 
-The crawl gait references [CyberCrawlerMPY](https://github.com/Teraen/CyberCrawlerMPY).
+The crawl gait and Car steering reference [CyberCrawlerMPY](https://github.com/Teraen/CyberCrawlerMPY), including the front/rear steering geometry in its [vehicle mode](https://github.com/Teraen/CyberCrawlerMPY/blob/main/CyberCrawler/modes/vehicle.py). TRAX applies the geometry around its calibrated Car pose and uses the saved forward and reverse pulse for each wheel.
+
+The upstream project’s [AGPL-3.0 license](LICENSES/CyberCrawlerMPY-AGPL-3.0.txt) is included for reference.

@@ -24,6 +24,8 @@ select{padding:0 12px;background:var(--bg);color:var(--text);border:1px solid va
 .grid #stop{grid-column:2;grid-row:2}.grid [data-dir=r]{grid-column:3;grid-row:2}
 .grid [data-dir=b]{grid-column:2;grid-row:3}
 .height-row button{flex:1 1 108px}.height-row strong{flex-basis:100%}
+.steer-row{display:flex;align-items:center;gap:10px}.steer-row input{flex:1;min-width:0;min-height:34px;accent-color:var(--accent)}
+.steer-row button{padding:0 10px}
 #connection{color:var(--accent);font-weight:650;margin:0}
 #message{color:#ffda9e;margin:8px 0}#message:empty{display:none}
 #motionHelp{margin:10px 0 0;text-align:center}
@@ -45,6 +47,9 @@ details{margin-top:10px;color:var(--muted)}summary{cursor:pointer}
 </section>
 <section id="carPanel" aria-label="Ride height" hidden>
 <div class="height-row"><strong>Ride height</strong><button id="carHeightHigh" disabled>High</button><button id="carHeightLow" disabled>Low</button></div>
+<p><label for="carSteering">Steering · <strong id="carSteeringText">Centered</strong></label></p>
+<div class="steer-row"><input id="carSteering" type="range" min="-15" max="15" step="1" value="0" disabled>
+<button id="carSteeringCenter" disabled>Center</button></div>
 </section>
 <section aria-label="Direction controls">
 <div class="grid">
@@ -74,6 +79,7 @@ function updateControls(){
   const canDrive=armed&&!pendingHeight&&(!car||status?.carReady);
   const canSetHeight=armed&&car&&status?.carReady&&!pendingHeight&&!held&&!status.throttle&&!status.steer;
   $('carHeightHigh').disabled=$('carHeightLow').disabled=!canSetHeight;
+  $('carSteering').disabled=$('carSteeringCenter').disabled=!car||!canDrive;
   $('mode').disabled=!!remoteArmed||armPending;
   $('crawlCheck').hidden=!legs;
   $('clearanceText').textContent=car?'All wheels are raised, the leg horns are secured, and TRAX is clear to move.':
@@ -95,7 +101,7 @@ function updateControls(){
   $('arm').disabled=!online||armPending||(!armed&&(remoteArmed||!status?.pca||
     (legs?!$('crawlReady').checked:!calibrated)));
   $('arm').textContent=armed?'DISARM':car?'ARM CAR':legs?'ARM CRAWL':'ARM WHEELS';
-  $('motionHelp').textContent=car?'Release to stop the wheels. STOP disarms the car.':
+  $('motionHelp').textContent=car?'Set the steering angle, then hold Forward or Back. Release to stop.':
     'Hold a direction to move. Release to disarm.';
   buttons.forEach(b=>b.disabled=!canDrive);
 }
@@ -105,7 +111,7 @@ function render(r){
   $('connection').textContent=r.armed?'Armed · '+r.mode+(r.carTestedPulses?' · tested pulses':''):'Connected · disarmed';
   $('ip').textContent='IP '+r.ip;$('pca').textContent='PCA9685 '+(r.pca?'ready':'missing');
   $('mpu').textContent='MPU6050 '+(r.mpu?'responding':'missing');
-  if(!armed){held=null;lease=''}
+  if(!armed){held=null;lease='';$('carSteering').value=0;showCarSteering()}
   updateControls();
 }
 function failed(e){const wasArmed=armed;held=null;pendingHeight=0;armed=false;online=false;lease='';epoch++;if(!e.status)failures++;$('connection').textContent=e.status?'Connected · controls paused':failures>=3?'Disconnected':'Connection delayed · controls paused';updateControls();$('message').textContent=e.name==='AbortError'?'Waiting for TRAX to respond…':e.message;if(wasArmed)request('/api/stop',{},1000).catch(()=>{})}
@@ -118,9 +124,15 @@ async function stop(source='controller-stop'){
 async function motion(){
   if(!armed||busy||document.hidden)return;
   busy=true;
-  const myEpoch=epoch,v=Number($('speed').value),d=held,height=pendingHeight;
+  const car=$('mode').value==='car';
+  const myEpoch=epoch,v=car?40:Number($('speed').value),d=held,height=pendingHeight;
   try{
     const command={lease,seq:++seq,t:d==='f'?v:d==='b'?-v:0,s:d==='r'?v:d==='l'?-v:0};
+    if(car){
+      const angle=Number($('carSteering').value);
+      command.axle=d==='l'?-15:d==='r'?15:angle;
+      if(command.t)command.s=Math.round(angle*40/15);
+    }
     if($('mode').value==='crawl'&&(d==='f'||d==='b')){
       command.crawlTrim=$(d==='f'?'crawlForwardTrim':'crawlBackwardTrim').value;
     }
@@ -147,6 +159,12 @@ for(const b of buttons){
 }
 $('carHeightHigh').onclick=()=>setHeight(1,$('carHeightHigh'));
 $('carHeightLow').onclick=()=>setHeight(-1,$('carHeightLow'));
+function showCarSteering(){
+  const angle=Number($('carSteering').value);
+  $('carSteeringText').textContent=angle===0?'Centered':`${angle<0?'Left':'Right'} ${Math.abs(angle)}°`;
+}
+$('carSteering').oninput=()=>{showCarSteering();motion()};
+$('carSteeringCenter').onclick=()=>{$('carSteering').value=0;showCarSteering();motion()};
 function setHeight(level,button){
   if(button.disabled)return;
   pendingHeight=level;
