@@ -89,7 +89,7 @@ struct CrawlGait {
                                 legPhase/stanceFraction;
       const bool left=leg<2;
       float stride=constrain(forward+(left?-turn:turn),-1.0f,1.0f);
-      if(throttle!=0&&steer==0&&straightTrim!=0&&left==(straightTrim>0)){
+      if(throttle!=0&&straightTrim!=0&&left==(straightTrim>0)){
         stride*=1.0f-fabsf(float(straightTrim))/100.0f;
       }
       float yaw;

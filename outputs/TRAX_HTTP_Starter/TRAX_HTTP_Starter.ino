@@ -455,7 +455,7 @@ void reply() {
   wifi_ps_type_t ps=WIFI_PS_NONE;
   bool psKnown=esp_wifi_get_ps(&ps)==ESP_OK;
   const esp_reset_reason_t resetReason=esp_reset_reason();
-  json="{\"version\":70,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
+  json="{\"version\":71,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
     ",\"httpListening\":"+String(server.listening()?"true":"false")+
     ",\"uptimeMs\":"+String(millis())+",\"rssi\":"+String(WiFi.RSSI())+
     ",\"resetReason\":"+String(int(resetReason))+
@@ -582,7 +582,7 @@ void setupRoutes() {
     } else {
       throttle=t;steer=s;
       if(carArmed)carSteeringOffset=!t&&s?0:axle;
-      if(crawlArmed) crawlStraightTrim=hasCrawlTrim?crawlTrim:(t<0?CRAWL_BACKWARD_TRIM:CRAWL_FORWARD_TRIM);
+      if(crawlArmed) crawlStraightTrim=hasCrawlTrim?crawlTrim:s==0?(t<0?CRAWL_BACKWARD_TRIM:CRAWL_FORWARD_TRIM):0;
       if (!(crawlArmed?crawlTick(lastCommand):applyDrive(trim))) result=503;
     }
     } }
@@ -622,7 +622,7 @@ void networkTick() {
   }
 }
 void setup() {
-  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v70");
+  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v71");
   motorMutex=xSemaphoreCreateRecursiveMutex();
   if (!motorMutex) {Serial.println("Fatal: safety mutex allocation failed");while(true)delay(1000);}
   Wire.begin(13,14,100000);Wire.setTimeOut(10);probeBus();

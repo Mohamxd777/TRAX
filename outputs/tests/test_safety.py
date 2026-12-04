@@ -216,7 +216,7 @@ int main(){
  for(int command:{40,-40}){
    CrawlGait baseline,trimmed,turning,turningTrimmed;
    int baseAngles[8],trimAngles[8],turnAngles[8],turnTrimAngles[8];
-   bool shortened=false;
+   bool shortened=false,turnShortened=false;
    for(int frame=0;frame<36;frame++){
      baseline.pose(30,command,0,baseAngles);
      trimmed.pose(30,command,0,trimAngles,command>0?CRAWL_FORWARD_TRIM:CRAWL_BACKWARD_TRIM);
@@ -231,9 +231,17 @@ int main(){
      }
      turning.pose(30,command,20,turnAngles);
      turningTrimmed.pose(30,command,20,turnTrimAngles,-CRAWL_MAX_BACKWARD_TRIM);
-     assert(std::equal(turnAngles,turnAngles+8,turnTrimAngles));
+     assert(turning.phase==turningTrimmed.phase);
+     for(int ch=0;ch<8;ch++){
+       if(ch==2||ch==3){
+         const int turnOffset=abs(turnAngles[ch]-stanceYaw[ch]);
+         const int trimOffset=abs(turnTrimAngles[ch]-stanceYaw[ch]);
+         assert(trimOffset<=turnOffset);
+         turnShortened|=trimOffset<turnOffset;
+       }else assert(turnAngles[ch]==turnTrimAngles[ch]);
+     }
    }
-   assert(shortened);
+   assert(shortened&&turnShortened);
  }
  rightTurn.pose(0,0,0,angles);leftTurn.pose(0,0,0,angles);
  rightTurn.pose(30,0,40,angles);leftTurn.pose(30,0,-40,angles);
@@ -272,8 +280,10 @@ int main(){
  server.args={{"mode","crawl"},{"ready","yes"}};server.call("/api/arm");assert(server.code==200);
  server.args={{"t","-20"},{"s","0"},{"seq","1"},{"lease",lease}};server.call("/api/drive");
  assert(server.code==200&&crawlStraightTrim==CRAWL_BACKWARD_TRIM);
- server.args["crawlTrim"]="-8";server.args["seq"]="2";server.call("/api/drive");
- assert(server.code==200&&crawlStraightTrim==-8);
+ server.args["s"]="8";server.args["seq"]="2";server.call("/api/drive");
+ assert(server.code==200&&steer==8&&crawlStraightTrim==0);
+ server.args["crawlTrim"]="-8";server.args["seq"]="3";server.call("/api/drive");
+ assert(server.code==200&&steer==8&&crawlStraightTrim==-8);
  pwm.writeFail=true;now+=30;safetyTick();assert(!armed&&!crawlArmed&&!pcaReady);
  pwm.writeFail=false;probeBus();assert(pcaReady);
  server.args={{"mode","car"}};pwm.channels.clear();pwm.ticks.clear();

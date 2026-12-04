@@ -25,6 +25,8 @@ Use **Switch to Crawl** or **Switch to Car** while armed and stationary. TRAX st
 
 Choose a gait before arming or between moves. Single and Walk use the same one-leg sequence in the [original CyberCrawler firmware](https://github.com/Teraen/CyberCrawlerMPY). Ripple uses a different one-leg sequence and Trot lifts diagonal pairs. The speed slider controls gait cadence and stride. Hold Left or Right to turn in place with the selected gait, or hold a forward diagonal to crawl along an arc. TRAX keeps the original footfall order and stance curve, with a minimum 400 ms swing window for lifting, returning, and planting each foot. The gait calculation runs without IMU leveling.
 
+Set **Steering angle** to curve while holding Forward or Back, and tap **Center** to steer straight. Crawl uses the selected angle to adjust the left and right stride while applying your crawl trim.
+
 ## Car
 
 Use **High**, **Normal** or **Low** while stopped to set ride height. Hold a forward diagonal for a curve, or adjust the steering slider while holding Forward or Back. Car uses the front/rear steering geometry from the upstream [vehicle mode](https://github.com/Teraen/CyberCrawlerMPY/blob/main/CyberCrawler/modes/vehicle.py) around the calibrated Car pose.

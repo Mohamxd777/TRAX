@@ -26,6 +26,7 @@ select{padding:0 12px;background:var(--bg);color:var(--text);border:1px solid va
 .grid #stop{grid-column:2;grid-row:2}.grid [data-dir=r]{grid-column:3;grid-row:2}
 .grid [data-dir=b]{grid-column:2;grid-row:3}
 .height-row button{flex:1 1 108px}.height-row strong{flex-basis:100%}
+#steeringRow{margin-bottom:12px}
 .steer-row{display:flex;align-items:center;gap:10px}.steer-row input{flex:1;min-width:0;min-height:34px;accent-color:var(--accent)}
 .steer-row button{padding:0 10px}
 #connection{color:var(--accent);font-weight:650;margin:0}
@@ -52,11 +53,13 @@ details{margin-top:10px;color:var(--muted)}summary{cursor:pointer}
 </section>
 <section id="carPanel" aria-label="Ride height" hidden>
 <div class="height-row"><strong>Ride height</strong><button id="carHeightHigh" disabled>High</button><button id="carHeightNormal" disabled>Normal</button><button id="carHeightLow" disabled>Low</button></div>
-<p><label for="carSteering">Steering · <strong id="carSteeringText">Centered</strong></label></p>
-<div class="steer-row"><input id="carSteering" type="range" min="-15" max="15" step="1" value="0" disabled>
-<button id="carSteeringCenter" disabled>Center</button></div>
 </section>
 <section aria-label="Direction controls">
+<div id="steeringRow">
+<p><label for="steering">Steering angle · <strong id="steeringText">Centered</strong></label></p>
+<div class="steer-row"><input id="steering" type="range" min="-15" max="15" step="1" value="0" disabled>
+<button id="steeringCenter" disabled>Center</button></div>
+</div>
 <div class="grid">
 <button data-dir="fl" aria-label="Forward left" disabled>↖ Forward left</button>
 <button data-dir="f" aria-label="Forward" disabled>▲ Forward</button>
@@ -86,7 +89,8 @@ function updateControls(){
   const canDrive=armed&&!pendingPose&&!status?.poseChanging&&(!car||status?.carReady);
   const canSetPose=canDrive&&!held&&!status.throttle&&!status.steer&&!status.crawlSettling;
   $('carHeightHigh').disabled=$('carHeightNormal').disabled=$('carHeightLow').disabled=!car||!canSetPose;
-  $('carSteering').disabled=$('carSteeringCenter').disabled=!car||!canDrive;
+  $('steeringRow').hidden=!legs;
+  $('steering').disabled=$('steeringCenter').disabled=!legs||!canDrive;
   $('mode').disabled=!!remoteArmed||armPending;
   $('crawlGaitRow').hidden=mode!=='crawl';
   $('crawlGait').disabled=armPending||(remoteArmed&&(!armed||!canSetPose));
@@ -114,15 +118,15 @@ function updateControls(){
   $('arm').disabled=!online||armPending||(!armed&&(remoteArmed||!status?.pca||
     (legs?!$('crawlReady').checked:!calibrated)));
   $('arm').textContent=armed?'DISARM':car?'ARM CAR':legs?'ARM CRAWL':'ARM WHEELS';
-  $('motionHelp').textContent=car?'Use the diagonal buttons to steer and Left or Right to pivot.':
-    legs?'Use the diagonal buttons to curve and Left or Right to turn in place.':'Hold a direction to move. Release to disarm.';
+  $('motionHelp').textContent=legs?'Set the steering angle for Forward or Back. Hold Left or Right to turn in place.':
+    'Hold a direction to move. Release to disarm.';
   buttons.forEach(b=>{b.hidden=!legs&&b.dataset.dir.length===2;b.disabled=!canDrive||b.hidden});
 }
 function render(r){
   failures=0;online=true;status=r;$('message').textContent='';
   armed=!!(r.armed&&lease&&r.lease===lease);
   if(armed){
-    if($('mode').value!==r.mode){$('carSteering').value=0;showCarSteering()}
+    if($('mode').value!==r.mode)resetSteering();
     $('mode').value=r.mode;
     if(r.crawlGait)$('crawlGait').value=r.crawlGait;
   }
@@ -130,7 +134,7 @@ function render(r){
   $('connection').textContent=r.armed?'Armed · '+r.mode+gait+(r.carTestedPulses?' · tested pulses':''):'Connected · disarmed';
   $('ip').textContent='IP '+r.ip;$('pca').textContent='PCA9685 '+(r.pca?'ready':'missing');
   $('mpu').textContent='MPU6050 '+(r.mpu?'responding':'missing');
-  if(!armed){held=null;lease='';$('carSteering').value=0;showCarSteering()}
+  if(!armed){held=null;lease='';resetSteering()}
   updateControls();
 }
 function failed(e){const wasArmed=armed;held=null;pendingPose=null;armed=false;online=false;lease='';epoch++;if(!e.status)failures++;$('connection').textContent=e.status?'Connected · controls paused':failures>=3?'Disconnected':'Connection delayed · controls paused';updateControls();$('message').textContent=e.name==='AbortError'?'Waiting for TRAX to respond…':e.message;if(wasArmed)request('/api/stop',{},1000).catch(()=>{})}
@@ -143,16 +147,21 @@ async function stop(source='controller-stop'){
 async function motion(){
   if(!armed||busy||document.hidden)return;
   busy=true;
-  const car=$('mode').value==='car';
+  const mode=$('mode').value,car=mode==='car';
   const myEpoch=epoch,v=car?40:Number($('speed').value),d=held,pose=pendingPose;
   try{
     const curve=d==='fl'?-1:d==='fr'?1:0;
+    const angle=Number($('steering').value);
     const command={lease,seq:++seq,t:d==='f'||curve?v:d==='b'?-v:0,s:d==='r'?v:d==='l'?-v:0};
     if(car){
-      const angle=Number($('carSteering').value);
       command.axle=curve?curve*15:command.s?0:angle;
     }else if(curve)command.s=curve*Math.round(v/2);
-    if($('mode').value==='crawl'&&(d==='f'||d==='b')){
+    if(mode==='crawl'&&(d==='f'||d==='b')){
+      if(angle){
+        // The gait ignores steering commands with magnitude below 3.
+        const steerMagnitude=3+Math.round((Math.round(v/2)-3)*Math.abs(angle)/15);
+        command.s=Math.sign(command.t)*Math.sign(angle)*steerMagnitude;
+      }
       command.crawlTrim=$(d==='f'?'crawlForwardTrim':'crawlBackwardTrim').value;
     }
     if(pose)Object.assign(command,pose);
@@ -187,12 +196,13 @@ $('switchMode').onclick=()=>{
 $('crawlGait').onchange=()=>{
   if(armed&&!$('crawlGait').disabled)setPose({gait:$('crawlGait').value});
 };
-function showCarSteering(){
-  const angle=Number($('carSteering').value);
-  $('carSteeringText').textContent=angle===0?'Centered':`${angle<0?'Left':'Right'} ${Math.abs(angle)}°`;
+function showSteering(){
+  const angle=Number($('steering').value);
+  $('steeringText').textContent=angle===0?'Centered':`${angle<0?'Left':'Right'} ${Math.abs(angle)}°`;
 }
-$('carSteering').oninput=()=>{showCarSteering();motion()};
-$('carSteeringCenter').onclick=()=>{$('carSteering').value=0;showCarSteering();motion()};
+function resetSteering(){$('steering').value=0;showSteering()}
+$('steering').oninput=()=>{showSteering();motion()};
+$('steeringCenter').onclick=()=>{resetSteering();motion()};
 function setPose(command){
   pendingPose=command;
   updateControls();
