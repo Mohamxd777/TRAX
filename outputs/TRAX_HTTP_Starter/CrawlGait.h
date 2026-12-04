@@ -16,14 +16,15 @@ struct CrawlPattern {
   const char* name;
   float offsets[4];
   float swing;
+  float minimumSwingSeconds;
 };
 
 // CyberCrawlerMPY phase table in its original FR, BR, BL, FL order.
 constexpr CrawlPattern CRAWL_PATTERNS[]={
-  {"single",{0.0f,0.25f,0.5f,0.75f},0.25f},
-  {"walk",  {0.0f,0.25f,0.5f,0.75f},0.25f},
-  {"ripple",{0.0f,0.75f,0.5f,0.25f},0.25f},
-  {"trot",  {0.0f,0.5f, 0.0f,0.5f },0.50f},
+  {"single",{0.0f,0.25f,0.5f,0.75f},0.25f,0.40f},
+  {"walk",  {0.0f,0.25f,0.5f,0.75f},0.25f,0.40f},
+  {"ripple",{0.0f,0.75f,0.5f,0.25f},0.25f,0.32f},
+  {"trot",  {0.0f,0.5f, 0.0f,0.5f },0.50f,0.40f},
 };
 inline const CrawlPattern* findCrawlPattern(const char* name) {
   for (const auto& pattern:CRAWL_PATTERNS) if(strcmp(name,pattern.name)==0)return &pattern;
@@ -41,6 +42,7 @@ struct CrawlGait {
   explicit CrawlGait(const CrawlPattern& selected=CRAWL_PATTERNS[0]) : pattern(&selected) {}
 
   const CrawlPattern* pattern;
+  const CrawlPattern* pivotPattern=nullptr;
   float phase=0.0f;
   float forward=0.0f,turn=0.0f;
   bool reverseSwing=false;
@@ -54,41 +56,43 @@ struct CrawlGait {
 
   // CyberCrawlerMPY's stance curve and footfall order, with a longer clearance window on TRAX.
   // https://github.com/Teraen/CyberCrawlerMPY/tree/main/CyberCrawler
-  void pose(uint32_t elapsedMs,int throttle,int steer,int (&angles)[8],int straightTrim=0) {
-    constexpr float minimumSwingSeconds=0.40f;
+  void pose(uint32_t elapsedMs,int throttle,int steer,int (&angles)[8],int straightTrim=0,float headingTurn=0.0f) {
+    const CrawlPattern& steps=pivotPattern?*pivotPattern:*pattern;
     constexpr float maximumCadence=1.25f;
     constexpr float liftRamp=0.32f;
     constexpr float yawLead=0.18f;
-    const float stanceFraction=1.0f-pattern->swing;
+    const float stanceFraction=1.0f-steps.swing;
     constexpr float yawHalfTravel=50.0f;
     constexpr float pi=3.14159265f;
     const float dt=float(elapsedMs)/1000.0f;
     forward+=constrain(normalizedInput(throttle)-forward,-3.0f*dt,3.0f*dt);
     turn+=constrain(-normalizedInput(steer)-turn,-4.0f*dt,4.0f*dt);
     const float speed=fminf(sqrtf(forward*forward+turn*turn),1.0f);
-    const float cadence=fminf(maximumCadence,pattern->swing/minimumSwingSeconds)*sqrtf(speed);
+    const float cadence=fminf(maximumCadence,steps.swing/steps.minimumSwingSeconds)*sqrtf(speed);
     phase+=dt*cadence;
     const bool reversingSwing=turn<-0.01f;
     // Keep the front-right leg's phase continuous when its offset changes.
     if (reversingSwing!=reverseSwing) {
-      const float shift=pattern->offsets[0]-pattern->offsets[3];
+      const float shift=steps.offsets[0]-steps.offsets[3];
       phase+=reversingSwing?shift:-shift;
     }
     reverseSwing=reversingSwing;
     phase-=floorf(phase);
+    const float assistLimit=0.75f*fabsf(forward);
+    const float strideTurn=turn+constrain(headingTurn,-assistLimit,assistLimit);
 
     // TRAX channels: BL, FL, FR, BR. The upstream gait orders them FR, BR, BL, FL.
     constexpr int liftTravel[4]={CRAWL_LIFT_TRAVEL_DEG,CRAWL_HIGH_LIFT_TRAVEL_DEG,
                                  CRAWL_LIFT_TRAVEL_DEG,CRAWL_HIGH_LIFT_TRAVEL_DEG};
     for (int leg=0;leg<4;leg++) {
       const int upstreamIndex=(leg+2)%4;
-      float legPhase=phase+pattern->offsets[reverseSwing?3-upstreamIndex:upstreamIndex];
+      float legPhase=phase+steps.offsets[reverseSwing?3-upstreamIndex:upstreamIndex];
       if (legPhase>=1.0f) legPhase-=1.0f;
       const bool swinging=legPhase>=stanceFraction;
-      const float step=swinging?(legPhase-stanceFraction)/pattern->swing:
+      const float step=swinging?(legPhase-stanceFraction)/steps.swing:
                                 legPhase/stanceFraction;
       const bool left=leg<2;
-      float stride=constrain(forward+(left?-turn:turn),-1.0f,1.0f);
+      float stride=constrain(forward+(left?-strideTurn:strideTurn),-1.0f,1.0f);
       if(throttle!=0&&straightTrim!=0&&left==(straightTrim>0)){
         stride*=1.0f-fabsf(float(straightTrim))/100.0f;
       }

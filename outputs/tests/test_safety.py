@@ -39,12 +39,21 @@ struct Preferences {
 struct { void println(const char*){} template<class...T>void printf(const char*,T...){} } Serial;
 constexpr int WL_CONNECTED=3;
 struct {int connection=3; int status(){return connection;}} WiFi;
-struct {bool found=false,fail=false;int address=0,off=0,reg=0;std::vector<int>tx;std::map<int,int>regs{{0,0x20},{1,4},{0xFE,121}};
+struct {bool found=false,mpuFound=false,fail=false;int address=0,off=0,reg=0,mpuReg=0;std::vector<int>tx;
+ std::map<int,int>regs{{0,0x20},{1,4},{0xFE,121}},mpuRegs{{0x75,0x68}};
  void beginTransmission(int a){address=a;tx.clear();}
  void write(int v){tx.push_back(v);if(tx.size()==5&&tx[0]==0xFA&&v==0x10)off++;}
- int endTransmission(bool=true){if(fail||!found)return 1;if(!tx.empty())reg=tx[0];
+ int endTransmission(bool=true){
+   if(address==0x68){
+     if(fail||!mpuFound)return 1;
+     if(!tx.empty()){mpuReg=tx[0];for(size_t i=1;i<tx.size();i++)mpuRegs[mpuReg+int(i)-1]=tx[i];}
+     return 0;
+   }
+   if(address!=0x40||fail||!found)return 1;if(!tx.empty())reg=tx[0];
    for(size_t i=1;i<tx.size();i++){regs[reg+int(i)-1]=tx[i];if(reg==0xFA)for(int ch=0;ch<16;ch++)regs[6+4*ch+int(i)-1]=tx[i];}return 0;}
- int requestFrom(uint8_t,uint8_t){return found&&!fail?1:0;}int read(){return regs[reg];}
+ int requestFrom(uint8_t a,uint8_t count){return !fail&&(a==0x68?mpuFound:a==0x40&&found)?count:0;}
+ int read(){return address==0x68?mpuRegs[mpuReg++]:regs[reg];}
+ void setMpuWord(int r,int16_t v){mpuRegs[r]=uint16_t(v)>>8;mpuRegs[r+1]=uint16_t(v)&255;}
  void setChannel(int ch,int on,int tick){regs[6+4*ch]=on&255;regs[7+4*ch]=on>>8;regs[8+4*ch]=tick&255;regs[9+4*ch]=tick>>8;}
 } Wire;
 struct {bool beginOK=true;int begins=0;bool writeFail=false;std::vector<int> channels,ticks;
@@ -64,6 +73,7 @@ constexpr uint32_t CAR_HEIGHT_STEP_MS=50,CAR_HEIGHT_SETTLE_MS=200;
 constexpr int CAR_HEIGHT_STEP_DEG=6,POSE_LIFT_OFFSET_DEG=-45;
 bool pcaReady=false,mpuPresent=false,armed=false,updating=false;
 bool crawlArmed=false,crawlMoving=false,crawlParking=false;
+bool crawlHoldHeading=false;
 int crawlStraightTrim=0;
 bool carArmed=false,carReady=false;
 bool poseChanging=false,carHeightChanging=false;
@@ -199,7 +209,7 @@ int main(){
    slow.forward=CrawlGait::normalizedInput(10);
    fast.pose(100,40,0,angles);slow.pose(100,10,0,angles);
    const float swingSeconds=0.1f*fast.pattern->swing/fast.phase;
-   assert(fabsf(swingSeconds-0.4f)<0.00001f&&slow.phase>0&&slow.phase<fast.phase);
+   assert(fabsf(swingSeconds-(pattern==2?0.32f:0.40f))<0.00001f&&slow.phase>0&&slow.phase<fast.phase);
    for(int reversed=0;reversed<2;reversed++){
      CrawlGait gait{CRAWL_PATTERNS[pattern]};
      gait.turn=reversed?-1.0f:0.0f;
@@ -469,6 +479,16 @@ int main(){
  server.args["seq"]="7";server.call("/api/drive");assert(server.code==403);
  for(int ch=0;ch<16;ch++)assert(readPCAWord(0x08+4*ch)==4096);
  wheelsCalibrated=savedCalibration;
+ for(const char* direction:{"-40","40"}){
+   server.args={{"mode","crawl"},{"ready","yes"},{"gait","ripple"}};
+   server.call("/api/arm");assert(server.code==200);
+   server.args={{"t","0"},{"s",direction},{"seq","1"},{"lease",lease}};
+   server.call("/api/drive");assert(server.code==200);
+   assert(crawlGait.pattern==findCrawlPattern("ripple")&&crawlGait.pivotPattern==findCrawlPattern("trot"));
+   now+=CRAWL_UPDATE_MS;safetyTick();assert(crawlGait.reverseSwing==(direction[0]!='-'));
+   for(int ch=8;ch<12;ch++)assert(readPCAWord(0x08+4*ch)==4096);
+   server.call("/api/stop");
+ }
  server.args.clear();server.call("/api/cal/start");assert(server.code==400);
  server.args={{"raised","yes"}};server.call("/api/cal/start");assert(server.code==200&&calibrationLease.length());
  assert(!armed&&!calibrationPulse);server.call("/api/arm");assert(server.code==409||server.code==423);
@@ -732,6 +752,25 @@ int main(){
  carReady=true;poseChanging=false;carCenterChannel=8;throttle=20;assert(applyDrive(0));
  assert(readPCAWord(0x08+4*10)==ticksAt(2000));
  disarm();
+ // Mount the mock sensor sideways. Its X axis points up and its gyro has a 2 °/s bias.
+ Wire.mpuFound=true;Wire.setMpuWord(0x3B,16384);Wire.setMpuWord(0x43,262);
+ probeBus();assert(mpuPresent&&crawlHeading.address()==0x68&&!crawlHeading.ready());
+ assert(Wire.mpuRegs[0x6B]==1&&Wire.mpuRegs[0x1A]==3);
+ for(int i=0;i<47;i++){now+=25;safetyTick();}
+ assert(!crawlHeading.ready());now+=25;safetyTick();assert(crawlHeading.ready());
+ server.args={{"mode","crawl"},{"ready","yes"},{"gait","ripple"}};
+ server.call("/api/arm");assert(server.code==200);
+ server.args={{"t","40"},{"s","0"},{"seq","1"},{"lease",lease},{"heading","yes"}};
+ server.call("/api/drive");assert(server.code==200&&crawlHeading.active()&&!crawlGait.pivotPattern);
+ now+=30;safetyTick();assert(fabsf(crawlHeading.correction(now))<0.00001f);
+ Wire.setMpuWord(0x43,2882); // Leftward yaw at 20 °/s after subtracting the bias.
+ now+=30;safetyTick();assert(crawlHeading.correction(now)<-0.05f&&!crawlGait.reverseSwing);
+ server.args["s"]="15";server.args["seq"]="2";server.call("/api/drive");
+ assert(server.code==200&&!crawlHoldHeading&&!crawlHeading.active());
+ server.args["s"]="0";server.args["seq"]="3";server.call("/api/drive");
+ now+=30;safetyTick();assert(crawlHeading.active());
+ Wire.mpuFound=false;now+=30;safetyTick();assert(armed&&!crawlHeading.ready()&&!crawlHeading.active());
+ server.call("/api/stop");assert(!armed);
  std::cout<<"PASS: motor safety, HTTP routes, calibration isolation/expiry/cancel, confirmation gates and persistence; default calibrated="<<WHEELS_CALIBRATED<<"\n";
 }
 '''
@@ -739,6 +778,7 @@ cal=(root/'outputs/TRAX_HTTP_Starter/Calibration.h').read_text().replace('#pragm
 wheel=(root/'outputs/TRAX_HTTP_Starter/WheelCalibration.h').read_text().replace('#pragma once','').replace('#include <Preferences.h>','')
 wheel+='\nconstexpr int CAR_HIGH_HEIGHT_OFFSET_DEG=LEG_LIFT_MAX_DEG-LEG_CENTER_DEG;\n'
 crawl=(root/'outputs/TRAX_HTTP_Starter/CrawlGait.h').read_text().replace('#pragma once','')+'\nCrawlGait crawlGait;\n'
+crawl+=(root/'outputs/TRAX_HTTP_Starter/CrawlHeading.h').read_text().replace('#pragma once','')+'\nCrawlHeading crawlHeading;\n'
 audit=(root/'outputs/TRAX_HTTP_Starter/CalibrationAudit.h').read_text().replace('#pragma once','')
 routes=(root/'outputs/TRAX_HTTP_Starter/CalibrationRoutes.h').read_text().replace('#pragma once','')
 routes=routes.replace('String(calibrationMask)','std::to_string(calibrationMask)').replace('String(trialNeutral[i])','std::to_string(trialNeutral[i])').replace('String(trialDirection[i])','std::to_string(trialDirection[i])')

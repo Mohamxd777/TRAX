@@ -60,6 +60,8 @@ details{margin-top:10px;color:var(--muted)}summary{cursor:pointer}
 <div class="steer-row"><input id="steering" type="range" min="-15" max="15" step="1" value="0" disabled>
 <button id="steeringCenter" disabled>Center</button></div>
 </div>
+<p id="headingPanel"><label class="confirm"><input id="headingHold" type="checkbox" disabled>
+<span>Hold heading with MPU6050 <small id="headingStatus"></small></span></label></p>
 <div class="grid">
 <button data-dir="fl" aria-label="Forward left" disabled>↖ Forward left</button>
 <button data-dir="f" aria-label="Forward" disabled>▲ Forward</button>
@@ -101,6 +103,10 @@ function updateControls(){
   $('clearanceText').textContent='Leg horns are secured and TRAX is clear to move.';
   $('carPanel').hidden=!car;
   $('crawlTrimPanel').hidden=mode!=='crawl';
+  $('headingPanel').hidden=mode!=='crawl';
+  $('headingHold').disabled=!online||!status?.headingReady||!!status?.poseChanging;
+  $('headingStatus').textContent=status?.headingActive?'· Active':status?.headingReady?'· Ready':
+    status?.mpu?'· Keep TRAX still while disarmed':'· Unavailable';
   $('speed').disabled=car;
   $('speedRow').hidden=car;
   $('crawlReady').disabled=!!remoteArmed||armPending;
@@ -163,6 +169,7 @@ async function motion(){
         command.s=Math.sign(command.t)*Math.sign(angle)*steerMagnitude;
       }
       command.crawlTrim=$(d==='f'?'crawlForwardTrim':'crawlBackwardTrim').value;
+      if(!angle&&$('headingHold').checked&&status?.headingReady)command.heading='yes';
     }
     if(pose)Object.assign(command,pose);
     const r=await request('/api/drive',command);
@@ -203,6 +210,7 @@ function showSteering(){
 function resetSteering(){$('steering').value=0;showSteering()}
 $('steering').oninput=()=>{showSteering();motion()};
 $('steeringCenter').onclick=()=>{resetSteering();motion()};
+$('headingHold').onchange=()=>motion();
 function setPose(command){
   pendingPose=command;
   updateControls();

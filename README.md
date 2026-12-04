@@ -23,9 +23,11 @@ python outputs/tests/test_network.py
 
 Use **Switch to Crawl** or **Switch to Car** while armed and stationary. TRAX stops the wheels and lifts, turns, then lowers each leg before taking another drive command. The live transition takes about two seconds at normal height. Stop disarms the robot and cancels any transition.
 
-Choose a gait before arming or between moves. Single and Walk use the same one-leg sequence in the [original CyberCrawler firmware](https://github.com/Teraen/CyberCrawlerMPY). Ripple uses a different one-leg sequence and Trot lifts diagonal pairs. The speed slider controls gait cadence and stride. Hold Left or Right to turn in place with the selected gait, or hold a forward diagonal to crawl along an arc. TRAX keeps the original footfall order and stance curve, with a minimum 400 ms swing window for lifting, returning, and planting each foot. The gait calculation runs without IMU leveling.
+Choose a gait before arming or between moves. Single and Walk use the same one-leg sequence in the [original CyberCrawler firmware](https://github.com/Teraen/CyberCrawlerMPY). Ripple travels with a different one-leg sequence and a 320 ms minimum swing. Trot lifts diagonal pairs. Ripple also uses diagonal pairs for its in-place turns. The speed slider controls gait cadence and stride. Hold a forward diagonal to crawl along an arc.
 
 Set **Steering angle** to curve while holding Forward or Back, and tap **Center** to steer straight. Crawl uses the selected angle to adjust the left and right stride while applying your crawl trim.
+
+For **Hold heading**, leave TRAX upright and still while disarmed until the MPU6050 shows **Ready**. Enable the checkbox, center the steering angle, and hold Forward or Back. TRAX uses the heading at the start of that move and adjusts the left and right stride. Manual steering releases heading hold. The gyro estimates relative yaw over a run, so its heading can drift over time.
 
 ## Car
 

@@ -15,6 +15,7 @@
 #include "Dashboard.h"
 #include "WheelCalibration.h"
 #include "CrawlGait.h"
+#include "CrawlHeading.h"
 #include "CalibrationPage.h"
 
 constexpr uint32_t COMMAND_TIMEOUT_MS = 600;
@@ -41,6 +42,7 @@ TRAXWebServer server;
 Adafruit_PWMServoDriver pwm(0x40, Wire);
 bool pcaReady=false, mpuPresent=false, armed=false, services=false, updating=false;
 bool crawlArmed=false,crawlMoving=false,crawlParking=false;
+bool crawlHoldHeading=false;
 int crawlStraightTrim=0;
 bool carArmed=false,carReady=false;
 bool poseChanging=false,carHeightChanging=false;
@@ -55,6 +57,7 @@ int carHeightLevel=0;
 int carLiftOffset=0;
 uint32_t carHeightAt=0;
 CrawlGait crawlGait;
+CrawlHeading crawlHeading;
 int crawlAngles[8]={};
 uint32_t crawlPoseAt=0;
 int legPrescale=0;
@@ -83,6 +86,8 @@ void disarm() {
   MotorLock lock;
   armed=crawlArmed=crawlMoving=crawlParking=false; throttle=steer=0; lease=""; sequence=0;
   crawlStraightTrim=0;
+  crawlHoldHeading=false;
+  crawlHeading.release();
   carArmed=carReady=false;
   poseChanging=carHeightChanging=false;
   carTestedPulses=false;
@@ -120,7 +125,8 @@ bool prepareLegPose() {
 }
 bool writeCrawlPose(uint32_t elapsed) {
   int angles[8];
-  crawlGait.pose(elapsed,throttle,steer,angles,crawlStraightTrim);
+  const float correction=crawlHoldHeading&&throttle!=0&&steer==0?crawlHeading.correction(millis()):0.0f;
+  crawlGait.pose(elapsed,throttle,steer,angles,crawlStraightTrim,correction);
   for (int channel=0;channel<8;channel++) {
     if (elapsed && angles[channel]==crawlAngles[channel]) continue;
     if (!writeLegAngle(channel,angles[channel])) return false;
@@ -136,6 +142,7 @@ bool startCrawl(const CrawlPattern& pattern) {
 }
 bool crawlTick(uint32_t now) {
   if (poseChanging) return true;
+  if (!crawlHoldHeading || !throttle || steer) crawlHeading.release();
   const bool moving=throttle!=0 || steer!=0;
   const uint32_t elapsed=now-crawlPoseAt;
   if (!moving && !crawlMoving) return true;
@@ -143,6 +150,9 @@ bool crawlTick(uint32_t now) {
   if (crawlMoving && elapsed<CRAWL_UPDATE_MS) return true;
   crawlPoseAt=now;
   if (!crawlParking) {
+    if (!crawlMoving && throttle==0 && steer!=0 && crawlGait.pattern==findCrawlPattern("ripple")) {
+      crawlGait.pivotPattern=findCrawlPattern("trot");
+    }
     if (!writeCrawlPose(crawlMoving?constrain(elapsed,uint32_t(0),2*CRAWL_UPDATE_MS):0))return false;
     crawlMoving=true;
     return true;
@@ -377,6 +387,8 @@ void safetyTick() {
     crawlTick(millis());
   } else if (armed && carArmed) {
     carTick(millis());
+  } else if (!armed && !updating && !calibrationLease.length()) {
+    crawlHeading.calibrate(millis());
   }
 }
 void probeBus() {
@@ -392,8 +404,12 @@ void probeBus() {
     }
     Serial.printf("PCA9685 initialized: %s\n",pcaReady?"yes (outputs OFF)":"no");
   }
-  // Presence only: no IMU configuration, readout or balance control claimed.
-  mpuPresent=responds(0x68)||responds(0x69);
+  const uint8_t mpuAddress=responds(0x68)?0x68:responds(0x69)?0x69:0;
+  mpuPresent=mpuAddress!=0;
+  if (!mpuPresent) crawlHeading=CrawlHeading{};
+  else if (!armed && !calibrationLease.length() && crawlHeading.address()!=mpuAddress) {
+    crawlHeading.begin(mpuAddress);
+  }
 }
 bool applyDrive(int straightTrim) {
   MotorLock lock;
@@ -455,7 +471,7 @@ void reply() {
   wifi_ps_type_t ps=WIFI_PS_NONE;
   bool psKnown=esp_wifi_get_ps(&ps)==ESP_OK;
   const esp_reset_reason_t resetReason=esp_reset_reason();
-  json="{\"version\":71,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
+  json="{\"version\":72,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
     ",\"httpListening\":"+String(server.listening()?"true":"false")+
     ",\"uptimeMs\":"+String(millis())+",\"rssi\":"+String(WiFi.RSSI())+
     ",\"resetReason\":"+String(int(resetReason))+
@@ -472,6 +488,8 @@ void reply() {
     ",\"calibrated\":"+String(wheelsCalibrated?"true":"false")+
     ",\"pca\":"+String(pcaReady?"true":"false")+
     ",\"mpu\":"+String(mpuPresent?"true":"false")+
+    ",\"headingReady\":"+String(crawlHeading.ready()?"true":"false")+
+    ",\"headingActive\":"+String(crawlHeading.active()?"true":"false")+
     ",\"ip\":\""+WiFi.localIP().toString()+"\",\"lease\":\""+lease+
     "\",\"throttle\":"+String(throttle)+",\"steer\":"+String(steer)+"}"; }
   server.sendHeader("Cache-Control","no-store"); server.send(200,"application/json",json);
@@ -568,6 +586,8 @@ void setupRoutes() {
         carPoseStep=0;
         carPoseAt=lastCommand;
         crawlGait=CrawlGait{pattern?*pattern:*crawlGait.pattern};
+        crawlHoldHeading=false;
+        crawlHeading.release();
       }
     } else if (changeGait) {
       crawlGait=CrawlGait{*pattern};
@@ -582,7 +602,10 @@ void setupRoutes() {
     } else {
       throttle=t;steer=s;
       if(carArmed)carSteeringOffset=!t&&s?0:axle;
-      if(crawlArmed) crawlStraightTrim=hasCrawlTrim?crawlTrim:s==0?(t<0?CRAWL_BACKWARD_TRIM:CRAWL_FORWARD_TRIM):0;
+      if(crawlArmed) {
+        crawlStraightTrim=hasCrawlTrim?crawlTrim:s==0?(t<0?CRAWL_BACKWARD_TRIM:CRAWL_FORWARD_TRIM):0;
+        crawlHoldHeading=t!=0&&s==0&&server.arg("heading")=="yes";
+      }
       if (!(crawlArmed?crawlTick(lastCommand):applyDrive(trim))) result=503;
     }
     } }
@@ -622,7 +645,7 @@ void networkTick() {
   }
 }
 void setup() {
-  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v71");
+  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v72");
   motorMutex=xSemaphoreCreateRecursiveMutex();
   if (!motorMutex) {Serial.println("Fatal: safety mutex allocation failed");while(true)delay(1000);}
   Wire.begin(13,14,100000);Wire.setTimeOut(10);probeBus();
