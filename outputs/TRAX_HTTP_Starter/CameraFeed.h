@@ -2,6 +2,7 @@
 #include <atomic>
 #include <esp_camera.h>
 #include <esp_http_server.h>
+#include <img_converters.h>
 
 // Arduino ESP32 3.3.3 assigns camera SCCB to I2C1. Wire uses I2C0 on GPIO 13/14.
 constexpr uint16_t CAMERA_HTTP_PORT=81;
@@ -39,11 +40,19 @@ void initCamera() {
   config.fb_location=psramFound()?CAMERA_FB_IN_PSRAM:CAMERA_FB_IN_DRAM;
   config.grab_mode=CAMERA_GRAB_WHEN_EMPTY;
   cameraInitResult=esp_camera_init(&config);
-  if (cameraInitResult==ESP_ERR_NOT_FOUND) {
+  if (cameraInitResult==ESP_ERR_NOT_FOUND || cameraInitResult==ESP_ERR_NOT_SUPPORTED) {
     config.xclk_freq_hz=10000000;
     cameraInitResult=esp_camera_init(&config);
-  } else if (cameraInitResult==ESP_ERR_NO_MEM && config.fb_location==CAMERA_FB_IN_PSRAM) {
+  }
+  if (cameraInitResult==ESP_ERR_NOT_SUPPORTED) {
+    // Some supported sensors can capture RGB565 but have no native JPEG mode.
+    config.pixel_format=PIXFORMAT_RGB565;
+    if (config.fb_location==CAMERA_FB_IN_DRAM) config.frame_size=FRAMESIZE_QQVGA;
+    cameraInitResult=esp_camera_init(&config);
+  }
+  if (cameraInitResult==ESP_ERR_NO_MEM && config.fb_location==CAMERA_FB_IN_PSRAM) {
     config.fb_location=CAMERA_FB_IN_DRAM;
+    if (config.pixel_format!=PIXFORMAT_JPEG) config.frame_size=FRAMESIZE_QQVGA;
     cameraInitResult=esp_camera_init(&config);
   }
   if (cameraInitResult!=ESP_OK) Serial.printf("Camera init failed: 0x%x\n",unsigned(cameraInitResult));
@@ -84,8 +93,18 @@ esp_err_t serveCameraFrame(httpd_req_t* request) {
     return httpd_resp_sendstr(request,"Camera frame unavailable");
   }
   httpd_resp_set_type(request,"image/jpeg");
-  const esp_err_t result=httpd_resp_send(request,reinterpret_cast<const char*>(frame->buf),frame->len);
+  if (frame->format==PIXFORMAT_JPEG) {
+    const esp_err_t result=httpd_resp_send(request,reinterpret_cast<const char*>(frame->buf),frame->len);
+    esp_camera_fb_return(frame);
+    return result;
+  }
+  uint8_t* jpeg=nullptr;
+  size_t length=0;
+  const bool converted=frame2jpg(frame,75,&jpeg,&length);
   esp_camera_fb_return(frame);
+  const esp_err_t result=converted?httpd_resp_send(request,reinterpret_cast<const char*>(jpeg),length):
+    httpd_resp_send_err(request,HTTPD_500_INTERNAL_SERVER_ERROR,"JPEG conversion failed");
+  free(jpeg);
   return result;
 }
 

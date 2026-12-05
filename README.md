@@ -40,7 +40,7 @@ The upstream project’s [AGPL-3.0 license](LICENSES/CyberCrawlerMPY-AGPL-3.0.tx
 
 ## Camera and fourth-floor landmarks
 
-Open **Show camera** on the TRAX controller. It shows a 320×240 JPEG feed next to the drive buttons. The camera uses port 81 on the same ESP32, with one outstanding frame per browser. The drive controls and OTA keep their original ports. Camera initialization failure leaves the drive controller available.
+Open **Show camera** on the TRAX controller. It shows a JPEG feed next to the drive buttons, normally at 320×240. For sensors that only provide raw frames, TRAX converts them to JPEG and can fall back to 160×120. The camera uses port 81 on the same ESP32, with one outstanding frame per browser. The drive controls and OTA keep their original ports. Camera initialization failure leaves the drive controller available.
 
 Use **Print fourth-floor markers** to print the three ArUco markers at actual size. Place **Entrance** (104), **Hallway** (147), and **Turn** (218) at the corresponding locations, flat and near camera height. A browser worker checks the video for those markers and labels the fourth-floor landmark after two detections. Once the marker leaves view, the controller displays the last sighting. Recognition uses the physical markers and runs locally with no internet download.
 
