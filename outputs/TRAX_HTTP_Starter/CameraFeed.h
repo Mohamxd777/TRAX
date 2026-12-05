@@ -2,10 +2,14 @@
 #include <atomic>
 #include <esp_camera.h>
 #include <esp_http_server.h>
+#include <esp_timer.h>
 #include <img_converters.h>
 
 // Arduino ESP32 3.3.3 assigns camera SCCB to I2C1. Wire uses I2C0 on GPIO 13/14.
 constexpr uint16_t CAMERA_HTTP_PORT=81;
+constexpr uint32_t CAMERA_STREAM_PERIOD_MS=90;
+constexpr uint32_t CAMERA_STREAM_BURST_MS=500;
+constexpr size_t CAMERA_STREAM_MAX_JPEG=128*1024;
 httpd_handle_t cameraServer=nullptr;
 std::atomic<bool> cameraAccepting{false};
 esp_err_t cameraInitResult=ESP_ERR_INVALID_STATE;
@@ -66,7 +70,51 @@ void initCamera() {
   if (!cameraVerticalFlipApplied) Serial.println("Camera vertical flip failed");
 }
 
-esp_err_t serveCameraFrame(httpd_req_t* request) {
+esp_err_t sendCameraJpeg(httpd_req_t* request,bool stream,uint32_t& lastFrameAt) {
+  lastFrameAt=millis();
+  camera_fb_t* frame=esp_camera_fb_get();
+  if (frame) {
+    // A single-buffer camera can have one old frame waiting after the preview was idle.
+    const int64_t captured=int64_t(frame->timestamp.tv_sec)*1000000+frame->timestamp.tv_usec;
+    if (captured>0 && esp_timer_get_time()-captured>250000) {
+      esp_camera_fb_return(frame);
+      frame=esp_camera_fb_get();
+    }
+  }
+  if (!frame) {
+    if (stream) return ESP_FAIL;
+    httpd_resp_set_status(request,"503 Service Unavailable");
+    return httpd_resp_sendstr(request,"Camera frame unavailable");
+  }
+  uint8_t* converted=nullptr;
+  const uint8_t* jpeg=frame->buf;
+  size_t length=frame->len;
+  if (frame->format!=PIXFORMAT_JPEG) {
+    const bool ok=frame2jpg(frame,75,&converted,&length);
+    esp_camera_fb_return(frame);
+    frame=nullptr;
+    jpeg=ok?converted:nullptr;
+  }
+  esp_err_t result=ESP_FAIL;
+  if (jpeg && length>=4 && length<=CAMERA_STREAM_MAX_JPEG) {
+    const char* bytes=reinterpret_cast<const char*>(jpeg);
+    if (stream) {
+      // Each JPEG is prefixed with its four-byte, big-endian byte length.
+      const uint8_t lengthBytes[]={0,uint8_t(length>>16),uint8_t(length>>8),uint8_t(length)};
+      result=httpd_resp_send_chunk(request,reinterpret_cast<const char*>(lengthBytes),sizeof(lengthBytes));
+      if (result==ESP_OK) result=httpd_resp_send_chunk(request,bytes,length);
+    } else {
+      result=httpd_resp_send(request,bytes,length);
+    }
+  } else if (!stream) {
+    result=httpd_resp_send_err(request,HTTPD_500_INTERNAL_SERVER_ERROR,"JPEG frame invalid");
+  }
+  if (frame) esp_camera_fb_return(frame);
+  free(converted);
+  return result;
+}
+
+esp_err_t serveCamera(httpd_req_t* request) {
   char controller[80];
   if (httpd_req_get_hdr_value_len(request,"Origin")) {
     char origin[80],host[64];
@@ -89,31 +137,26 @@ esp_err_t serveCameraFrame(httpd_req_t* request) {
     return httpd_resp_sendstr(request,"Camera paused");
   }
   static uint32_t lastFrameAt=0;
+  const bool stream=strcmp(request->uri,"/stream")==0;
+  if (stream) {
+    httpd_resp_set_type(request,"application/octet-stream");
+    const uint32_t started=millis();
+    // Let another viewer or snapshot request run between bursts on the camera server.
+    do {
+      const uint32_t elapsed=millis()-lastFrameAt;
+      if (elapsed<CAMERA_STREAM_PERIOD_MS) vTaskDelay(pdMS_TO_TICKS(CAMERA_STREAM_PERIOD_MS-elapsed));
+      if (!cameraAccepting.load()) break;
+      if (sendCameraJpeg(request,true,lastFrameAt)!=ESP_OK) return ESP_FAIL;
+    } while (millis()-started<CAMERA_STREAM_BURST_MS);
+    return httpd_resp_send_chunk(request,nullptr,0);
+  }
   const uint32_t now=millis();
   if (uint32_t(now-lastFrameAt)<120) {
     httpd_resp_set_status(request,"429 Too Many Requests");
     return httpd_resp_sendstr(request,"Camera rate limit");
   }
-  lastFrameAt=now;
-  camera_fb_t* frame=esp_camera_fb_get();
-  if (!frame) {
-    httpd_resp_set_status(request,"503 Service Unavailable");
-    return httpd_resp_sendstr(request,"Camera frame unavailable");
-  }
   httpd_resp_set_type(request,"image/jpeg");
-  if (frame->format==PIXFORMAT_JPEG) {
-    const esp_err_t result=httpd_resp_send(request,reinterpret_cast<const char*>(frame->buf),frame->len);
-    esp_camera_fb_return(frame);
-    return result;
-  }
-  uint8_t* jpeg=nullptr;
-  size_t length=0;
-  const bool converted=frame2jpg(frame,75,&jpeg,&length);
-  esp_camera_fb_return(frame);
-  const esp_err_t result=converted?httpd_resp_send(request,reinterpret_cast<const char*>(jpeg),length):
-    httpd_resp_send_err(request,HTTPD_500_INTERNAL_SERVER_ERROR,"JPEG conversion failed");
-  free(jpeg);
-  return result;
+  return sendCameraJpeg(request,false,lastFrameAt);
 }
 
 void resumeCameraFeed() {
@@ -122,7 +165,7 @@ void resumeCameraFeed() {
     httpd_config_t config=HTTPD_DEFAULT_CONFIG();
     config.server_port=CAMERA_HTTP_PORT;
     config.max_open_sockets=2;
-    config.max_uri_handlers=1;
+    config.max_uri_handlers=2;
     config.task_priority=1;
     config.lru_purge_enable=true;
     config.recv_wait_timeout=1;
@@ -135,8 +178,12 @@ void resumeCameraFeed() {
     httpd_uri_t frame{};
     frame.uri="/frame.jpg";
     frame.method=HTTP_GET;
-    frame.handler=serveCameraFrame;
+    frame.handler=serveCamera;
     cameraServerResult=httpd_register_uri_handler(cameraServer,&frame);
+    if (cameraServerResult==ESP_OK) {
+      frame.uri="/stream";
+      cameraServerResult=httpd_register_uri_handler(cameraServer,&frame);
+    }
     if (cameraServerResult!=ESP_OK) {
       httpd_stop(cameraServer);
       cameraServer=nullptr;
