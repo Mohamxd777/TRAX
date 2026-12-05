@@ -34,6 +34,8 @@ const flush=()=>new Promise(r=>setImmediate(r));
  assert(!el('crawlGaitRow').hidden&&!el('crawlGait').disabled);
  assert(!el('steeringRow').hidden&&el('steering').disabled);
  assert(el('cameraToggle').disabled);
+ state.cameraInitError=0x105;await vm.runInContext('poll()',context);
+ assert.equal(el('cameraCheck').textContent,'Camera sensor error 105');
  state.cameraReady=true;await vm.runInContext('poll()',context);
  assert(!el('cameraToggle').disabled&&el('cameraToggle').textContent==='Show camera');
  assert(!el('headingPanel').hidden&&el('headingHold').disabled);

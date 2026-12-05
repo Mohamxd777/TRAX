@@ -7,7 +7,8 @@
 constexpr uint16_t CAMERA_HTTP_PORT=81;
 httpd_handle_t cameraServer=nullptr;
 std::atomic<bool> cameraAccepting{false};
-bool cameraInitialized=false;
+esp_err_t cameraInitResult=ESP_ERR_INVALID_STATE;
+esp_err_t cameraServerResult=ESP_ERR_INVALID_STATE;
 
 void initCamera() {
   camera_config_t config{};
@@ -37,9 +38,15 @@ void initCamera() {
   config.fb_count=1;
   config.fb_location=psramFound()?CAMERA_FB_IN_PSRAM:CAMERA_FB_IN_DRAM;
   config.grab_mode=CAMERA_GRAB_WHEN_EMPTY;
-  const esp_err_t result=esp_camera_init(&config);
-  cameraInitialized=result==ESP_OK;
-  if (!cameraInitialized) Serial.printf("Camera init failed: 0x%x\n",unsigned(result));
+  cameraInitResult=esp_camera_init(&config);
+  if (cameraInitResult==ESP_ERR_NOT_FOUND) {
+    config.xclk_freq_hz=10000000;
+    cameraInitResult=esp_camera_init(&config);
+  } else if (cameraInitResult==ESP_ERR_NO_MEM && config.fb_location==CAMERA_FB_IN_PSRAM) {
+    config.fb_location=CAMERA_FB_IN_DRAM;
+    cameraInitResult=esp_camera_init(&config);
+  }
+  if (cameraInitResult!=ESP_OK) Serial.printf("Camera init failed: 0x%x\n",unsigned(cameraInitResult));
 }
 
 esp_err_t serveCameraFrame(httpd_req_t* request) {
@@ -83,7 +90,7 @@ esp_err_t serveCameraFrame(httpd_req_t* request) {
 }
 
 void resumeCameraFeed() {
-  if (!cameraInitialized) return;
+  if (cameraInitResult!=ESP_OK) return;
   if (!cameraServer) {
     httpd_config_t config=HTTPD_DEFAULT_CONFIG();
     config.server_port=CAMERA_HTTP_PORT;
@@ -93,12 +100,17 @@ void resumeCameraFeed() {
     config.lru_purge_enable=true;
     config.recv_wait_timeout=1;
     config.send_wait_timeout=1;
-    if (httpd_start(&cameraServer,&config)!=ESP_OK) return;
+    cameraServerResult=httpd_start(&cameraServer,&config);
+    if (cameraServerResult!=ESP_OK) {
+      Serial.printf("Camera server start failed: 0x%x\n",unsigned(cameraServerResult));
+      return;
+    }
     httpd_uri_t frame{};
     frame.uri="/frame.jpg";
     frame.method=HTTP_GET;
     frame.handler=serveCameraFrame;
-    if (httpd_register_uri_handler(cameraServer,&frame)!=ESP_OK) {
+    cameraServerResult=httpd_register_uri_handler(cameraServer,&frame);
+    if (cameraServerResult!=ESP_OK) {
       httpd_stop(cameraServer);
       cameraServer=nullptr;
       return;
