@@ -44,21 +44,31 @@ assert.deepEqual(detectPrintedMarker(0),[],'Ignore markers outside the fourth-fl
 
 async function checkCameraControls(){
   const els=new Map(),timers=new Map(),events={},requests=[];
-  let now=1000,job=0,detector,videoUnavailable=false;
-  let activeBitmaps=0;
+  let now=1000,job=0,detector,videoStatus=200,frameDelay=0;
+  let activeBitmaps=0,activeRequests=0,imageClears=0;
   const context={drawImage(){},clearRect(){},beginPath(){},moveTo(){},lineTo(){},closePath(){},stroke(){},
     getImageData(){return {data:new Uint8ClampedArray(320*240*4)}}};
   function el(id){
-    if(!els.has(id))els.set(id,{hidden:true,textContent:'',width:320,height:240,getContext:()=>context,setAttribute(){}});
+    const canvas=id==='cameraView'?{...context,clearRect(){imageClears++}}:context;
+    if(!els.has(id))els.set(id,{hidden:true,textContent:'',width:320,height:240,getContext:()=>canvas,setAttribute(){}});
     return els.get(id);
   }
+  const schedule=(fn,ms)=>{timers.set(++job,{fn,at:now+ms});return job};
   const browser={URL,AbortController,performance:{now:()=>now},
     document:{getElementById:el,hidden:false,addEventListener:(event,fn)=>events[event]=fn},
     window:{location:{href:'http://192.0.2.71/'},addEventListener:(event,fn)=>events[event]=fn},
-    setTimeout:(fn,ms)=>{timers.set(++job,{fn,ms});return job},clearTimeout:id=>timers.delete(id),
+    setTimeout:schedule,clearTimeout:id=>timers.delete(id),
     fetch:async(url,options)=>{
       requests.push({url:String(url),options});
-      return {ok:!videoUnavailable,blob:async()=>({})};
+      assert.equal(++activeRequests,1,'Keep only one frame request in flight');
+      const status=videoStatus;
+      try{
+        if(frameDelay)await new Promise((resolve,reject)=>{
+          const id=schedule(resolve,frameDelay);
+          options.signal.addEventListener('abort',()=>{timers.delete(id);reject(Error('Aborted'))},{once:true});
+        });
+        return {ok:status===200,status,blob:async()=>({})};
+      }finally{activeRequests--}
     },
     createImageBitmap:async()=>{
       activeBitmaps++;
@@ -72,10 +82,14 @@ async function checkCameraControls(){
   };
   vm.runInNewContext(cameraAsset('CAMERA_JS'),browser);
   const flush=()=>new Promise(resolve=>setImmediate(resolve));
-  async function nextFrame(after=300){
-    assert.equal(timers.size,1,'Keep only one scheduled frame');
-    const [id,{fn}]=timers.entries().next().value;
-    timers.delete(id);now+=after;fn();await flush();
+  async function advance(after){
+    const end=now+after;
+    while(timers.size){
+      const [id,{fn,at}]=[...timers].sort((a,b)=>a[1].at-b[1].at)[0];
+      if(at>end)break;
+      timers.delete(id);now=at;fn();await flush();
+    }
+    now=end;
   }
   el('cameraToggle').onclick();await flush();
   assert.equal(el('cameraPanel').hidden,false);
@@ -85,19 +99,40 @@ async function checkCameraControls(){
   const found=[{id:104,landmark:'Entrance',corners:[{x:1,y:1},{x:2,y:1},{x:2,y:2},{x:1,y:2}]}];
   assert.equal(detector.sent,1);detector.onmessage({data:found});
   assert.match(el('floorStatus').textContent,/Looking for/);
-  await nextFrame();assert.equal(detector.sent,2);detector.onmessage({data:found});
+  await advance(300);assert.equal(detector.sent,2);detector.onmessage({data:found});
   assert.equal(el('floorStatus').textContent,'4th floor · Entrance');
-  await nextFrame(1400);detector.onmessage({data:[]});
+  await advance(1400);detector.onmessage({data:[]});
   assert.equal(el('floorStatus').textContent,'Last seen 4th floor · Entrance');
-  videoUnavailable=true;await nextFrame();
+  const beforeMiss=imageClears;
+  videoStatus=429;await advance(200);
+  assert.equal(el('cameraStatus').textContent,'Live');
+  assert.equal(imageClears,beforeMiss,'A rate limit must not blank the last frame');
+  videoStatus=200;frameDelay=1860;
+  await advance(1250);
+  assert.equal(el('cameraStatus').textContent,'Video delayed · last frame');
+  assert.equal(imageClears,beforeMiss);
+  await advance(1200);
+  assert.equal(el('cameraStatus').textContent,'Live','A late JPEG should restore the preview');
+  assert.equal(imageClears,beforeMiss);
+
+  el('cameraToggle').onclick();await flush();
+  frameDelay=0;el('cameraToggle').onclick();await flush();
+  const beforeOutage=imageClears;
+  videoStatus=503;await advance(1300);
+  assert.equal(el('cameraStatus').textContent,'Video delayed · last frame');
+  assert.equal(imageClears,beforeOutage);
+  await advance(2300);
   assert.match(el('cameraStatus').textContent,/Video unavailable/);
+  assert.equal(imageClears,beforeOutage+1,'A stale picture must be removed');
+  videoStatus=200;await advance(700);
+  assert.equal(el('cameraStatus').textContent,'Live');
   browser.document.hidden=true;events.visibilitychange();
   assert(detector.terminated&&timers.size===0);
-  browser.document.hidden=false;videoUnavailable=false;events.visibilitychange();await flush();
+  browser.document.hidden=false;events.visibilitychange();await flush();
   assert.equal(el('cameraStatus').textContent,'Live');
   el('cameraToggle').onclick();assert(el('cameraPanel').hidden&&detector.terminated&&timers.size===0);
   assert(requests.every(({url})=>url.endsWith(':81/frame.jpg')));
-  console.log('PASS: printed marker recognition, unknown-tag rejection, separate video port, camera pause and frame cleanup');
+  console.log('PASS: marker detection, camera pacing, rate-limit recovery, delayed frames, stale-frame removal and pause');
 }
 
 checkCameraControls().catch(error=>{console.error(error);process.exitCode=1});

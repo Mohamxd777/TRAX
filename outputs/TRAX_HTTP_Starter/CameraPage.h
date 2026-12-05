@@ -59,10 +59,29 @@ const char CAMERA_JS[] PROGMEM = R"CAMERAJS(
   const boxes=overlay.getContext('2d');
   const frameUrl=new URL('/frame.jpg',window.location.href);
   frameUrl.port='81';
-  let open=false,session=0,timer,request,detector,detecting=false,detectorFailed=false;
+  const frameTimeoutMs=4500,liveFrameMs=1100,expiredFrameMs=3500;
+  let open=false,session=0,timer,freshnessTimer,request,detector,detecting=false,detectorFailed=false;
+  let lastFrameAt=null;
   let previous=new Set(),lastSeen='',lastSeenAt=0,lastScanAt=0;
 
   function clearBoxes(){boxes.clearRect(0,0,overlay.width,overlay.height)}
+  function showVideoStatus(text){if(status.textContent!==text)status.textContent=text}
+  function updateVideoStatus(){
+    clearTimeout(freshnessTimer);
+    const age=lastFrameAt===null?Infinity:performance.now()-lastFrameAt;
+    if(age>=liveFrameMs){
+      previous.clear();lastSeenAt=-Infinity;showPlace();
+    }
+    if(age>=expiredFrameMs){
+      if(lastFrameAt!==null)image.clearRect(0,0,view.width,view.height);
+      lastFrameAt=null;
+      showVideoStatus('Video unavailable · retrying');
+      return;
+    }
+    const live=age<liveFrameMs;
+    showVideoStatus(live?'Live':'Video delayed · last frame');
+    freshnessTimer=setTimeout(updateVideoStatus,(live?liveFrameMs:expiredFrameMs)-age);
+  }
   function showPlace(){
     const visible=lastSeen&&performance.now()-lastSeenAt<1200;
     if(!visible)clearBoxes();
@@ -88,28 +107,43 @@ const char CAMERA_JS[] PROGMEM = R"CAMERAJS(
   function startDetector(){
     detectorFailed=false;
     try{
-      detector=new Worker('/floor-worker.js');
-      detector.onmessage=({data})=>{detecting=false;drawMarkers(data)};
-      detector.onerror=()=>{
-        detector?.terminate();detector=null;detecting=false;detectorFailed=true;showPlace();
+      const worker=new Worker('/floor-worker.js');
+      detector=worker;
+      worker.onmessage=({data})=>{
+        if(detector!==worker)return;
+        detecting=false;
+        if(lastFrameAt!==null&&performance.now()-lastScanAt<liveFrameMs)drawMarkers(data);
+      };
+      worker.onerror=()=>{
+        if(detector!==worker)return;
+        worker.terminate();detector=null;detecting=false;detectorFailed=true;showPlace();
       };
     }catch{detectorFailed=true;showPlace()}
   }
   function endSession(){
-    session++;clearTimeout(timer);request?.abort();request=null;
+    session++;clearTimeout(timer);clearTimeout(freshnessTimer);request?.abort();request=null;
     detector?.terminate();detector=null;detecting=false;
+    lastFrameAt=null;
     previous.clear();lastSeen='';lastSeenAt=lastScanAt=0;
     clearBoxes();image.clearRect(0,0,view.width,view.height);
   }
   async function frame(current){
-    const start=performance.now();
     const abort=new AbortController();request=abort;
-    const timeout=setTimeout(()=>abort.abort(),1300);
+    const timeout=setTimeout(()=>abort.abort(),frameTimeoutMs);
     let next=150;
     try{
       const response=await fetch(frameUrl,{cache:'no-store',signal:abort.signal});
+      if(current!==session)return;
+      if(response.status===429){
+        // Spread retries out when multiple viewers are sharing the camera.
+        next=250+Math.floor(Math.random()*150);
+        if(lastFrameAt===null)showVideoStatus('Camera busy · retrying');
+        return;
+      }
       if(!response.ok)throw Error('Camera unavailable');
-      const bitmap=await createImageBitmap(await response.blob());
+      const jpeg=await response.blob();
+      clearTimeout(timeout);
+      const bitmap=await createImageBitmap(jpeg);
       try{
         if(current!==session)return;
         if(view.width!==bitmap.width||view.height!==bitmap.height){
@@ -117,26 +151,25 @@ const char CAMERA_JS[] PROGMEM = R"CAMERAJS(
         }
         image.drawImage(bitmap,0,0);
       }finally{bitmap.close()}
-      status.textContent='Live';
       const now=performance.now();
+      lastFrameAt=now;
+      updateVideoStatus();
       if(detector&&!detecting&&now-lastScanAt>=250){
         const pixels=image.getImageData(0,0,view.width,view.height).data.buffer;
         detector.postMessage({width:view.width,height:view.height,pixels},[pixels]);
         detecting=true;lastScanAt=now;
       }
       showPlace();
-      next=Math.max(0,150-(performance.now()-start));
     }catch{
       if(current!==session)return;
-      image.clearRect(0,0,view.width,view.height);previous.clear();lastSeenAt=-Infinity;
-      status.textContent='Video unavailable · retrying';showPlace();next=600;
+      updateVideoStatus();next=600;
     }finally{
       clearTimeout(timeout);
       if(current===session){request=null;timer=setTimeout(()=>frame(current),next)}
     }
   }
   function startSession(){
-    endSession();status.textContent='Starting camera…';
+    endSession();showVideoStatus('Starting camera…');
     startDetector();showPlace();frame(session);
   }
   toggle.onclick=()=>{
