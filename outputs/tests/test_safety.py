@@ -3,6 +3,7 @@ import subprocess
 
 root=Path(__file__).resolve().parents[2]
 source=(root/'outputs/TRAX_HTTP_Starter/TRAX_HTTP_Starter.ino').read_text(encoding='utf-8-sig')
+car_yaw_base=next(line+'\n' for line in source.splitlines() if line.startswith('constexpr int CAR_YAW_BASE['))
 def function(name):
     import re
     m=re.search(r'^(?:bool|void) '+name+r'\([^\n]*\) \{',source,re.M)
@@ -67,7 +68,7 @@ constexpr uint32_t POSE_STEP_MS[3]={180,150,180};
 constexpr uint8_t CAR_POSE_STEPS=12;
 constexpr uint32_t CAR_STEERING_STEP_MS=25;
 constexpr int CAR_STEERING_MAX_DEG=15;
-constexpr int CAR_YAW_BASE[4]={140,57,135,43};
+'''+car_yaw_base+r'''
 constexpr int CAR_LOW_HEIGHT_OFFSET_DEG=-24;
 constexpr uint32_t CAR_HEIGHT_STEP_MS=50,CAR_HEIGHT_SETTLE_MS=200;
 constexpr int CAR_HEIGHT_STEP_DEG=6,POSE_LIFT_OFFSET_DEG=-45;
@@ -303,7 +304,7 @@ int main(){
  server.args={{"mode","car"}};pwm.channels.clear();pwm.ticks.clear();
  server.call("/api/arm");assert(server.code==400&&!armed&&pwm.channels.empty());
  const int poseChannels[12]={6,2,6,7,3,7,4,0,4,5,1,5};
- const int poseAngles[12]={45,135,90,135,43,90,45,140,90,135,57,90};
+ const int poseAngles[12]={45,130,90,135,43,90,45,140,90,135,62,90};
  for (bool calibrated:{false,true}) {
    wheelsCalibrated=calibrated;
    pwm.channels.clear();pwm.ticks.clear();
@@ -412,7 +413,7 @@ int main(){
  server.call("/api/drive");assert(server.code==200&&carSteeringOffset==15);
  assert(readPCAWord(0x08+4*8)==ticksAt(2399)&&readPCAWord(0x08+4*9)==ticksAt(2399));
  assert(readPCAWord(0x08+4*10)==ticksAt(544)&&readPCAWord(0x08+4*11)==ticksAt(1300));
- const int rightYaw[4]={155,42,120,58};
+ const int rightYaw[4]={155,47,115,58};
  const auto steeringWrites=pwm.channels.size();
  now+=CAR_STEERING_STEP_MS-1;safetyTick();assert(pwm.channels.size()==steeringWrites);
  now++;safetyTick();

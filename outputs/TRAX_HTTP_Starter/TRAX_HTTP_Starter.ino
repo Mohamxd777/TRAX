@@ -29,7 +29,7 @@ constexpr uint32_t POSE_STEP_MS[3]={180,150,180};
 constexpr uint8_t CAR_POSE_STEPS=12;
 constexpr uint32_t CAR_STEERING_STEP_MS=25;
 constexpr int CAR_STEERING_MAX_DEG=15;
-constexpr int CAR_YAW_BASE[4]={140,57,135,43};
+constexpr int CAR_YAW_BASE[4]={140,62,130,43}; // BL, FL, FR, BR. Front legs open 5° for the camera.
 constexpr int CAR_LOW_HEIGHT_OFFSET_DEG=-24;
 constexpr int CAR_HIGH_HEIGHT_OFFSET_DEG=LEG_LIFT_MAX_DEG-LEG_CENTER_DEG;
 static_assert(LEG_CENTER_DEG-CAR_HIGH_HEIGHT_OFFSET_DEG>=LEG_LIFT_MIN_DEG,
@@ -474,7 +474,7 @@ void reply() {
   wifi_ps_type_t ps=WIFI_PS_NONE;
   bool psKnown=esp_wifi_get_ps(&ps)==ESP_OK;
   const esp_reset_reason_t resetReason=esp_reset_reason();
-  json="{\"version\":78,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
+  json="{\"version\":79,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
     ",\"httpListening\":"+String(server.listening()?"true":"false")+
     ",\"uptimeMs\":"+String(millis())+",\"rssi\":"+String(WiFi.RSSI())+
     ",\"resetReason\":"+String(int(resetReason))+
@@ -659,7 +659,7 @@ void networkTick() {
   }
 }
 void setup() {
-  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v78");
+  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v79");
   motorMutex=xSemaphoreCreateRecursiveMutex();
   if (!motorMutex) {Serial.println("Fatal: safety mutex allocation failed");while(true)delay(1000);}
   Wire.begin(13,14,100000);Wire.setTimeOut(10);probeBus();
