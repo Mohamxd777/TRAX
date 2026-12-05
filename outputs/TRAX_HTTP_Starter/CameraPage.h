@@ -1,0 +1,155 @@
+#pragma once
+
+const char FLOOR_MARKERS_JS[] PROGMEM = R"FLOORJS(
+const floorDictionary='ARUCO_MIP_36h12';
+const floorMarkers={104:'Entrance',147:'Hallway',218:'Turn'};
+if(typeof document!=='undefined'){
+  const dictionary=new AR.Dictionary(floorDictionary);
+  const sheets=document.getElementById('markerSheets');
+  for(const [id,landmark] of Object.entries(floorMarkers)){
+    const sheet=document.createElement('section');
+    const title=document.createElement('h2');
+    title.textContent=`4th floor · ${landmark} · ${id}`;
+    const tag=document.createElement('div');
+    tag.innerHTML=dictionary.generateSVG(Number(id));
+    sheet.append(title,tag);
+    sheets.append(sheet);
+  }
+  document.getElementById('print').onclick=()=>window.print();
+}
+)FLOORJS";
+
+const char FLOOR_MARKERS_PAGE[] PROGMEM = R"FLOORHTML(
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TRAX · Fourth-floor markers</title>
+<style>
+body{font:16px/1.45 system-ui,sans-serif;margin:24px;color:#111;background:#fff}
+section{margin:24px 0}svg{display:block;width:min(145mm,100%);height:auto}
+button{font:inherit;padding:8px 14px}@media print{body{margin:0}header{display:none}section{break-after:page}section:last-child{break-after:auto}}
+</style>
+<header><h1>Fourth-floor markers</h1>
+<p>Print at actual size in black and white. Keep the white border. Place each marker flat, at camera height, where its label matches the location.</p>
+<button id="print">Print markers</button></header>
+<div id="markerSheets"></div>
+<script src="/aruco.js"></script><script src="/floor-markers.js"></script>
+</html>
+)FLOORHTML";
+
+const char FLOOR_WORKER_JS[] PROGMEM = R"WORKERJS(
+importScripts('/aruco.js','/floor-markers.js');
+const detector=new AR.Detector({dictionaryName:floorDictionary,maxHammingDistance:2});
+self.onmessage=({data:{width,height,pixels}})=>{
+  const markers=detector.detectImage(width,height,new Uint8ClampedArray(pixels))
+    .filter(marker=>Object.hasOwn(floorMarkers,marker.id))
+    .map(({id,corners})=>({id,corners,landmark:floorMarkers[id]}));
+  self.postMessage(markers);
+};
+)WORKERJS";
+
+const char CAMERA_JS[] PROGMEM = R"CAMERAJS(
+(() => {
+  const toggle=document.getElementById('cameraToggle');
+  const panel=document.getElementById('cameraPanel');
+  const status=document.getElementById('cameraStatus');
+  const place=document.getElementById('floorStatus');
+  const view=document.getElementById('cameraView');
+  const overlay=document.getElementById('cameraOverlay');
+  const image=view.getContext('2d',{willReadFrequently:true});
+  const boxes=overlay.getContext('2d');
+  const frameUrl=new URL('/frame.jpg',window.location.href);
+  frameUrl.port='81';
+  let open=false,session=0,timer,request,detector,detecting=false,detectorFailed=false;
+  let previous=new Set(),lastSeen='',lastSeenAt=0,lastScanAt=0;
+
+  function clearBoxes(){boxes.clearRect(0,0,overlay.width,overlay.height)}
+  function showPlace(){
+    const visible=lastSeen&&performance.now()-lastSeenAt<1200;
+    if(!visible)clearBoxes();
+    place.textContent=detectorFailed?'Floor recognition unavailable':visible?lastSeen:
+      lastSeen?`Last seen ${lastSeen}`:'Looking for fourth-floor markers';
+  }
+  function drawMarkers(markers){
+    clearBoxes();
+    const confirmed=markers.filter(marker=>previous.has(marker.id));
+    previous=new Set(markers.map(marker=>marker.id));
+    if(confirmed.length){
+      lastSeen=`4th floor · ${confirmed.map(marker=>marker.landmark).join(', ')}`;
+      lastSeenAt=performance.now();
+    }
+    boxes.strokeStyle='#65ffc6';boxes.lineWidth=2;
+    for(const {corners} of confirmed){
+      boxes.beginPath();boxes.moveTo(corners[0].x,corners[0].y);
+      for(const {x,y} of corners.slice(1))boxes.lineTo(x,y);
+      boxes.closePath();boxes.stroke();
+    }
+    showPlace();
+  }
+  function startDetector(){
+    detectorFailed=false;
+    try{
+      detector=new Worker('/floor-worker.js');
+      detector.onmessage=({data})=>{detecting=false;drawMarkers(data)};
+      detector.onerror=()=>{
+        detector?.terminate();detector=null;detecting=false;detectorFailed=true;showPlace();
+      };
+    }catch{detectorFailed=true;showPlace()}
+  }
+  function endSession(){
+    session++;clearTimeout(timer);request?.abort();request=null;
+    detector?.terminate();detector=null;detecting=false;
+    previous.clear();lastSeen='';lastSeenAt=lastScanAt=0;
+    clearBoxes();image.clearRect(0,0,view.width,view.height);
+  }
+  async function frame(current){
+    const start=performance.now();
+    const abort=new AbortController();request=abort;
+    const timeout=setTimeout(()=>abort.abort(),1300);
+    let next=150;
+    try{
+      const response=await fetch(frameUrl,{cache:'no-store',signal:abort.signal});
+      if(!response.ok)throw Error('Camera unavailable');
+      const bitmap=await createImageBitmap(await response.blob());
+      try{
+        if(current!==session)return;
+        if(view.width!==bitmap.width||view.height!==bitmap.height){
+          view.width=overlay.width=bitmap.width;view.height=overlay.height=bitmap.height;
+        }
+        image.drawImage(bitmap,0,0);
+      }finally{bitmap.close()}
+      status.textContent='Live';
+      const now=performance.now();
+      if(detector&&!detecting&&now-lastScanAt>=250){
+        const pixels=image.getImageData(0,0,view.width,view.height).data.buffer;
+        detector.postMessage({width:view.width,height:view.height,pixels},[pixels]);
+        detecting=true;lastScanAt=now;
+      }
+      showPlace();
+      next=Math.max(0,150-(performance.now()-start));
+    }catch{
+      if(current!==session)return;
+      image.clearRect(0,0,view.width,view.height);previous.clear();lastSeenAt=-Infinity;
+      status.textContent='Video unavailable · retrying';showPlace();next=600;
+    }finally{
+      clearTimeout(timeout);
+      if(current===session){request=null;timer=setTimeout(()=>frame(current),next)}
+    }
+  }
+  function startSession(){
+    endSession();status.textContent='Starting camera…';
+    startDetector();showPlace();frame(session);
+  }
+  toggle.onclick=()=>{
+    open=!open;panel.hidden=!open;
+    toggle.textContent=open?'Hide camera':'Show camera';
+    toggle.setAttribute('aria-expanded',String(open));
+    if(open)startSession();else endSession();
+  };
+  document.addEventListener('visibilitychange',()=>{
+    if(!open)return;
+    if(document.hidden)endSession();else startSession();
+  });
+  window.addEventListener('pagehide',endSession);
+  window.addEventListener('pageshow',event=>{if(event.persisted&&open&&!document.hidden)startSession()});
+})();
+)CAMERAJS";

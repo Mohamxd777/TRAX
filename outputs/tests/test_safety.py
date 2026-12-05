@@ -92,6 +92,7 @@ int crawlAngles[8]={};
 int legPrescale=0;
 int throttle=0,steer=0;uint32_t lastCommand=0,sequence=0;String lease;
 constexpr int HTTP_GET=0,HTTP_POST=1,HEX=16; const char* PAGE="dashboard";
+const char *CAMERA_JS="camera",*FLOOR_MARKERS_PAGE="markers",*FLOOR_MARKERS_JS="labels",*FLOOR_WORKER_JS="worker",*FLOOR_DETECTOR_VENDOR="detector";
 unsigned esp_random(){static unsigned i=100;return ++i;}
 struct Server {std::map<std::string,std::function<void()>> routes;std::map<std::string,String> args;int code=0;
  void on(const char*p,int method,std::function<void()> fn){routes[std::to_string(method)+p]=fn;}
@@ -132,6 +133,9 @@ int main(){
    pwm.writeFail=true;assert(!applyDrive(0));assert(!armed&&!pcaReady);
  }else{assert(!applyDrive(0));assert(pwm.channels.empty());}
  pwm.writeFail=false;pcaReady=true;Wire.found=true;disarm();setupRoutes();
+ for(const char* path:{"/camera.js","/floor-markers","/floor-markers.js","/floor-worker.js","/aruco.js"}){
+   server.call(path,HTTP_GET);assert(server.code==200&&!armed);
+ }
  server.call("/api/arm",HTTP_GET);assert(server.code==404&&!armed);
  server.call("/api/arm");
  if(!WHEELS_CALIBRATED){assert(server.code==423&&!armed);}

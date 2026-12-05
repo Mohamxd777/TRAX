@@ -14,6 +14,7 @@ With Node.js, Python, and a C++17-capable `g++` on your path, run these commands
 
 ```text
 node outputs/tests/test_dashboard.cjs
+node outputs/tests/test_camera.cjs
 node outputs/tests/test_calibration_page.cjs
 python outputs/tests/test_safety.py
 python outputs/tests/test_network.py
@@ -36,3 +37,11 @@ Use **High**, **Normal** or **Low** while stopped to set ride height. Hold a for
 Hold **Left** or **Right** to pivot with the wheels. The leg rotators center before the wheels counter-rotate. The saved forward and reverse pulses control each wheel. With the default calibration, the right pivot leaves the rear-right wheel off because its reverse pulse is zero.
 
 The upstream project’s [AGPL-3.0 license](LICENSES/CyberCrawlerMPY-AGPL-3.0.txt) is included for reference.
+
+## Camera and fourth-floor landmarks
+
+Open **Show camera** on the TRAX controller. It shows a 320×240 JPEG feed next to the drive buttons. The camera uses port 81 on the same ESP32, with one outstanding frame per browser. The drive controls and OTA keep their original ports. Camera initialization failure leaves the drive controller available.
+
+Use **Print fourth-floor markers** to print the three ArUco markers at actual size. Place **Entrance** (104), **Hallway** (147), and **Turn** (218) at the corresponding locations, flat and near camera height. A browser worker checks the video for those markers and labels the fourth-floor landmark after two detections. Once the marker leaves view, the controller displays the last sighting. Recognition uses the physical markers and runs locally with no internet download.
+
+The browser detector is [js-aruco2 2.0.0](https://github.com/damianofalcioni/js-aruco2). Its [license and notices](LICENSES/js-aruco2-LICENSE.txt) accompany the vendored source.

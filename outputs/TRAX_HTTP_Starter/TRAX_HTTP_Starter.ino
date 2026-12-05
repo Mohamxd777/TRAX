@@ -16,6 +16,9 @@
 #include "WheelCalibration.h"
 #include "CrawlGait.h"
 #include "CrawlHeading.h"
+#include "CameraFeed.h"
+#include "CameraPage.h"
+#include "FloorDetectorVendor.h"
 #include "CalibrationPage.h"
 
 constexpr uint32_t COMMAND_TIMEOUT_MS = 600;
@@ -471,7 +474,7 @@ void reply() {
   wifi_ps_type_t ps=WIFI_PS_NONE;
   bool psKnown=esp_wifi_get_ps(&ps)==ESP_OK;
   const esp_reset_reason_t resetReason=esp_reset_reason();
-  json="{\"version\":72,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
+  json="{\"version\":73,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
     ",\"httpListening\":"+String(server.listening()?"true":"false")+
     ",\"uptimeMs\":"+String(millis())+",\"rssi\":"+String(WiFi.RSSI())+
     ",\"resetReason\":"+String(int(resetReason))+
@@ -488,6 +491,7 @@ void reply() {
     ",\"calibrated\":"+String(wheelsCalibrated?"true":"false")+
     ",\"pca\":"+String(pcaReady?"true":"false")+
     ",\"mpu\":"+String(mpuPresent?"true":"false")+
+    ",\"cameraReady\":"+String(cameraFeedReady()?"true":"false")+
     ",\"headingReady\":"+String(crawlHeading.ready()?"true":"false")+
     ",\"headingActive\":"+String(crawlHeading.active()?"true":"false")+
     ",\"ip\":\""+WiFi.localIP().toString()+"\",\"lease\":\""+lease+
@@ -505,6 +509,11 @@ bool integerArg(const char* key,int &out,int low,int high) {
 void setupRoutes() {
   setupCalibrationRoutes();
   server.on("/",HTTP_GET,[]{server.sendHeader("Cache-Control","no-store");server.send_P(200,"text/html; charset=utf-8",PAGE);});
+  server.on("/camera.js",HTTP_GET,[]{server.sendHeader("Cache-Control","no-cache");server.send_P(200,"text/javascript; charset=utf-8",CAMERA_JS);});
+  server.on("/floor-markers",HTTP_GET,[]{server.sendHeader("Cache-Control","no-cache");server.send_P(200,"text/html; charset=utf-8",FLOOR_MARKERS_PAGE);});
+  server.on("/floor-markers.js",HTTP_GET,[]{server.sendHeader("Cache-Control","no-cache");server.send_P(200,"text/javascript; charset=utf-8",FLOOR_MARKERS_JS);});
+  server.on("/floor-worker.js",HTTP_GET,[]{server.sendHeader("Cache-Control","no-cache");server.send_P(200,"text/javascript; charset=utf-8",FLOOR_WORKER_JS);});
+  server.on("/aruco.js",HTTP_GET,[]{server.sendHeader("Cache-Control","no-cache");server.send_P(200,"text/javascript; charset=utf-8",FLOOR_DETECTOR_VENDOR);});
   server.on("/api/status",HTTP_GET,reply);
   server.on("/api/arm",HTTP_POST,[]{
     safetyTick();
@@ -616,6 +625,7 @@ void setupRoutes() {
 void networkTick() {
   bool connected=WiFi.status()==WL_CONNECTED && uint32_t(WiFi.localIP())!=0;
   if (services && (!connected || WiFi.localIP()!=serviceIP || !server.listening())) {
+    pauseCameraFeed();
     disarmBecause("network_changed");server.stop();ArduinoOTA.end();services=false;
     Serial.println("Network changed; HTTP/OTA stopped and motion disarmed");
   }
@@ -626,6 +636,7 @@ void networkTick() {
     MDNS.addService("http","tcp",80);
     server.begin();services=server.listening();
     if(!services){ArduinoOTA.end();Serial.println("HTTP bind failed; retrying services in 2 seconds");return;}
+    resumeCameraFeed();
     Serial.printf("IP %s | gateway %s | RSSI %d dBm\n",serviceIP.toString().c_str(),
       WiFi.gatewayIP().toString().c_str(),WiFi.RSSI());
     Serial.printf("HTTP listening: http://%s/ | http://TRAX.local/\n",serviceIP.toString().c_str());
@@ -645,7 +656,7 @@ void networkTick() {
   }
 }
 void setup() {
-  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v72");
+  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v73");
   motorMutex=xSemaphoreCreateRecursiveMutex();
   if (!motorMutex) {Serial.println("Fatal: safety mutex allocation failed");while(true)delay(1000);}
   Wire.begin(13,14,100000);Wire.setTimeOut(10);probeBus();
@@ -658,9 +669,9 @@ void setup() {
   setupRoutes();
   ArduinoOTA.setHostname("TRAX");ArduinoOTA.setPort(3232);
   ArduinoOTA.setPassword(OTA_PASS);ArduinoOTA.setMdnsEnabled(true);
-  ArduinoOTA.onStart([]{{MotorLock lock;updating=true;disarmBecause("ota_start");}Serial.println("OTA starting, outputs OFF");});
+  ArduinoOTA.onStart([]{pauseCameraFeed();{MotorLock lock;updating=true;disarmBecause("ota_start");}Serial.println("OTA starting, outputs OFF");});
   ArduinoOTA.onEnd([]{Serial.println("OTA complete");});
-  ArduinoOTA.onError([](ota_error_t e){{MotorLock lock;updating=false;disarm();}Serial.printf("OTA error %u\n",e);});
+  ArduinoOTA.onError([](ota_error_t e){{MotorLock lock;updating=false;disarm();}if(services)resumeCameraFeed();Serial.printf("OTA error %u\n",e);});
   WiFi.onEvent([](arduino_event_id_t event,arduino_event_info_t info){
     if(event==ARDUINO_EVENT_WIFI_STA_DISCONNECTED)
       Serial.printf("WiFi disconnected: reason=%u; reconnect enabled\n",info.wifi_sta_disconnected.reason);
@@ -670,6 +681,7 @@ void setup() {
   WiFi.setSleep(false); // Keep packet reception awake for short control deadlines.
   WiFi.setAutoReconnect(true);WiFi.begin(WIFI_SSID,WIFI_PASS);
   lastWiFiTry=millis(); Serial.println("WiFi connecting asynchronously; all outputs OFF");
+  initCamera();
 }
 void loop() {
   safetyTick();networkTick();

@@ -26,6 +26,9 @@ struct MotorLock {};
 struct esp_partition_t {const char*label;uint32_t size;};
 const esp_partition_t* esp_ota_get_next_update_partition(void*){static esp_partition_t p{"app1",1310720};return &p;}
 bool services=false,pcaReady=false,mpuPresent=false,armed=false,wheelsCalibrated=false;
+bool cameraAccepting=false;
+void resumeCameraFeed(){cameraAccepting=true;}
+void pauseCameraFeed(){cameraAccepting=false;}
 IP serviceIP;uint32_t lastServiceTry=0,lastWiFiTry=0,lastLog=0;int disarms=0;
 void disarm(){disarms++;armed=false;}
 void disarmBecause(const char*){disarm();}
@@ -34,13 +37,13 @@ tests=r'''
 int main(){
  networkTick();assert(!services&&server.starts==0);
  now=15000;networkTick();assert(WiFi.retries==1);
- now=16000;WiFi.state=3;WiFi.ip={2};server.succeed=false;networkTick();assert(!services&&server.starts==1&&ArduinoOTA.stops==1);
+ now=16000;WiFi.state=3;WiFi.ip={2};server.succeed=false;networkTick();assert(!services&&server.starts==1&&ArduinoOTA.stops==1&&!cameraAccepting);
  now=17999;networkTick();assert(server.starts==1);
- now=18000;server.succeed=true;networkTick();assert(services&&server.live&&server.starts==2);
- now=19000;server.live=false;armed=true;networkTick();assert(!services&&!armed&&disarms==1);
+ now=18000;server.succeed=true;networkTick();assert(services&&server.live&&server.starts==2&&cameraAccepting);
+ now=19000;server.live=false;armed=true;networkTick();assert(!services&&!armed&&disarms==1&&!cameraAccepting);
  now=20000;networkTick();assert(services&&server.starts==3);
  now=22000;WiFi.ip={3};armed=true;networkTick();assert(services&&serviceIP.v==3&&!armed&&server.starts==4);
- now=23000;WiFi.state=0;networkTick();assert(!services&&!server.live);
+ now=23000;WiFi.state=0;networkTick();assert(!services&&!server.live&&!cameraAccepting);
  now=30000;networkTick();assert(WiFi.retries==2);
  std::cout<<"PASS: network startup, bind failure retry, listener recovery, IP-change rebind and disconnect/reconnect pacing\n";
 }

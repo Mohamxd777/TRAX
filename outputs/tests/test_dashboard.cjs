@@ -5,6 +5,7 @@ const script=page.match(/<script>([\s\S]*?)<\/script>/)[1];
 const els=new Map(),listeners={},intervals=[];
 function el(id){if(!els.has(id))els.set(id,{disabled:false,textContent:'',value:'20',dataset:{dir:id},setPointerCapture(){}});return els.get(id)}
 el('mode').value='crawl';el('crawlReady').checked=false;
+el('cameraPanel').hidden=true;
 el('crawlGait').value='ripple';
 assert(page.includes('<option value="single" selected>Single</option>'));
 el('crawlForwardTrim').value='45';el('crawlBackwardTrim').value='6';
@@ -32,6 +33,9 @@ const flush=()=>new Promise(r=>setImmediate(r));
 (async()=>{await flush();assert(el('arm').disabled);assert(dirs.every(d=>d.disabled));
  assert(!el('crawlGaitRow').hidden&&!el('crawlGait').disabled);
  assert(!el('steeringRow').hidden&&el('steering').disabled);
+ assert(el('cameraToggle').disabled);
+ state.cameraReady=true;await vm.runInContext('poll()',context);
+ assert(!el('cameraToggle').disabled&&el('cameraToggle').textContent==='Show camera');
  assert(!el('headingPanel').hidden&&el('headingHold').disabled);
  state.mpu=state.headingReady=true;await vm.runInContext('poll()',context);
  assert(!el('headingHold').disabled);

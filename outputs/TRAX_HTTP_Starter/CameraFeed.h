@@ -1,0 +1,111 @@
+#pragma once
+#include <atomic>
+#include <esp_camera.h>
+#include <esp_http_server.h>
+
+// Arduino ESP32 3.3.3 assigns camera SCCB to I2C1. Wire uses I2C0 on GPIO 13/14.
+constexpr uint16_t CAMERA_HTTP_PORT=81;
+httpd_handle_t cameraServer=nullptr;
+std::atomic<bool> cameraAccepting{false};
+bool cameraInitialized=false;
+
+void initCamera() {
+  camera_config_t config{};
+  // AI Thinker ESP32-CAM, with GPIO4 left untouched for the flash LED.
+  config.pin_pwdn=32;
+  config.pin_reset=-1;
+  config.pin_xclk=0;
+  config.pin_sccb_sda=26;
+  config.pin_sccb_scl=27;
+  config.pin_d7=35;
+  config.pin_d6=34;
+  config.pin_d5=39;
+  config.pin_d4=36;
+  config.pin_d3=21;
+  config.pin_d2=19;
+  config.pin_d1=18;
+  config.pin_d0=5;
+  config.pin_vsync=25;
+  config.pin_href=23;
+  config.pin_pclk=22;
+  config.xclk_freq_hz=20000000;
+  config.ledc_timer=LEDC_TIMER_0;
+  config.ledc_channel=LEDC_CHANNEL_0;
+  config.pixel_format=PIXFORMAT_JPEG;
+  config.frame_size=FRAMESIZE_QVGA;
+  config.jpeg_quality=14;
+  config.fb_count=1;
+  config.fb_location=psramFound()?CAMERA_FB_IN_PSRAM:CAMERA_FB_IN_DRAM;
+  config.grab_mode=CAMERA_GRAB_WHEN_EMPTY;
+  const esp_err_t result=esp_camera_init(&config);
+  cameraInitialized=result==ESP_OK;
+  if (!cameraInitialized) Serial.printf("Camera init failed: 0x%x\n",unsigned(result));
+}
+
+esp_err_t serveCameraFrame(httpd_req_t* request) {
+  char controller[80];
+  if (httpd_req_get_hdr_value_len(request,"Origin")) {
+    char origin[80],host[64];
+    if (httpd_req_get_hdr_value_str(request,"Origin",origin,sizeof(origin))!=ESP_OK ||
+        httpd_req_get_hdr_value_str(request,"Host",host,sizeof(host))!=ESP_OK) {
+      return httpd_resp_send_err(request,HTTPD_400_BAD_REQUEST,"Invalid camera origin");
+    }
+    char* port=strrchr(host,':');
+    if (port) *port='\0';
+    snprintf(controller,sizeof(controller),"http://%s",host);
+    if (strcmp(controller,origin)!=0) {
+      return httpd_resp_send_err(request,HTTPD_403_FORBIDDEN,"Open the camera from the TRAX controller");
+    }
+    httpd_resp_set_hdr(request,"Access-Control-Allow-Origin",controller);
+    httpd_resp_set_hdr(request,"Vary","Origin");
+  }
+  httpd_resp_set_hdr(request,"Cache-Control","no-store");
+  if (!cameraAccepting.load()) {
+    httpd_resp_set_status(request,"503 Service Unavailable");
+    return httpd_resp_sendstr(request,"Camera paused");
+  }
+  static uint32_t lastFrameAt=0;
+  const uint32_t now=millis();
+  if (uint32_t(now-lastFrameAt)<120) {
+    httpd_resp_set_status(request,"429 Too Many Requests");
+    return httpd_resp_sendstr(request,"Camera rate limit");
+  }
+  lastFrameAt=now;
+  camera_fb_t* frame=esp_camera_fb_get();
+  if (!frame) {
+    httpd_resp_set_status(request,"503 Service Unavailable");
+    return httpd_resp_sendstr(request,"Camera frame unavailable");
+  }
+  httpd_resp_set_type(request,"image/jpeg");
+  const esp_err_t result=httpd_resp_send(request,reinterpret_cast<const char*>(frame->buf),frame->len);
+  esp_camera_fb_return(frame);
+  return result;
+}
+
+void resumeCameraFeed() {
+  if (!cameraInitialized) return;
+  if (!cameraServer) {
+    httpd_config_t config=HTTPD_DEFAULT_CONFIG();
+    config.server_port=CAMERA_HTTP_PORT;
+    config.max_open_sockets=2;
+    config.max_uri_handlers=1;
+    config.task_priority=1;
+    config.lru_purge_enable=true;
+    config.recv_wait_timeout=1;
+    config.send_wait_timeout=1;
+    if (httpd_start(&cameraServer,&config)!=ESP_OK) return;
+    httpd_uri_t frame{};
+    frame.uri="/frame.jpg";
+    frame.method=HTTP_GET;
+    frame.handler=serveCameraFrame;
+    if (httpd_register_uri_handler(cameraServer,&frame)!=ESP_OK) {
+      httpd_stop(cameraServer);
+      cameraServer=nullptr;
+      return;
+    }
+  }
+  cameraAccepting.store(true);
+}
+
+void pauseCameraFeed() { cameraAccepting.store(false); }
+bool cameraFeedReady() { return cameraAccepting.load(); }

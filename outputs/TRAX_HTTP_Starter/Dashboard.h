@@ -6,6 +6,7 @@ const char PAGE[] PROGMEM = R"HTML(
 *{box-sizing:border-box}[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
 main{max-width:600px;margin:auto;padding:clamp(14px,4vw,30px)}
+main:has(#cameraPanel:not([hidden])){max-width:960px}
 header,.mode-row,.height-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 header{margin-bottom:12px}h1{font-size:1.6rem;margin:0;letter-spacing:.03em}
 a{color:var(--accent);text-underline-offset:.2em}
@@ -36,6 +37,15 @@ select{padding:0 12px;background:var(--bg);color:var(--text);border:1px solid va
 details{margin-top:10px;color:var(--muted)}summary{cursor:pointer}
 .trim-row{display:block;margin-top:10px}.trim-row input{display:block;width:100%;min-height:30px;accent-color:var(--accent)}
 .hardware{display:flex;gap:8px 16px;flex-wrap:wrap;font-size:.9rem;margin:6px 0}
+.camera-actions{display:flex;align-items:center;gap:10px 16px;flex-wrap:wrap;margin-bottom:12px}
+.camera-actions button{padding:0 12px}
+.drive-view{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start}
+.drive-inputs{flex:1 1 280px;min-width:0}.camera-panel{flex:1 1 310px;min-width:0}
+.camera-stage{position:relative;background:#080d11;overflow:hidden;border-radius:9px}
+.camera-stage canvas{width:100%;height:auto;display:block}
+#cameraOverlay{position:absolute;inset:0;pointer-events:none}
+.camera-caption{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:.9rem}
+#floorStatus{font-weight:650;color:var(--accent)}
 </style></head>
 <body><main>
 <header><h1>TRAX controller</h1><a href="/calibrate">Servo Setup</a></header>
@@ -55,6 +65,15 @@ details{margin-top:10px;color:var(--muted)}summary{cursor:pointer}
 <div class="height-row"><strong>Ride height</strong><button id="carHeightHigh" disabled>High</button><button id="carHeightNormal" disabled>Normal</button><button id="carHeightLow" disabled>Low</button></div>
 </section>
 <section aria-label="Direction controls">
+<div class="camera-actions"><button id="cameraToggle" type="button" aria-expanded="false" aria-controls="cameraPanel" disabled>Show camera</button>
+<a href="/floor-markers" target="_blank" rel="noopener">Print fourth-floor markers</a></div>
+<div class="drive-view">
+<div id="cameraPanel" class="camera-panel" hidden>
+<div class="camera-stage"><canvas id="cameraView" width="320" height="240" aria-label="Robot camera"></canvas>
+<canvas id="cameraOverlay" width="320" height="240" aria-hidden="true"></canvas></div>
+<p class="camera-caption"><span id="cameraStatus" role="status"></span><span id="floorStatus" role="status"></span></p>
+</div>
+<div class="drive-inputs">
 <div id="steeringRow">
 <p><label for="steering">Steering angle · <strong id="steeringText">Centered</strong></label></p>
 <div class="steer-row"><input id="steering" type="range" min="-15" max="15" step="1" value="0" disabled>
@@ -73,6 +92,7 @@ details{margin-top:10px;color:var(--muted)}summary{cursor:pointer}
 </div>
 <div id="speedRow"><label for="speed">Speed <strong id="speedText">50%</strong></label><input id="speed" type="range" min="5" max="40" value="20"></div>
 <p id="motionHelp">Hold a direction to move. Release to stop.</p>
+</div></div>
 </section>
 <details id="crawlTrimPanel"><summary>Crawl trim</summary>
 <label class="trim-row">Forward · <strong id="crawlForwardTrimValue"></strong><input id="crawlForwardTrim" type="range" min="-50" max="50" step="1" value="45" aria-label="Forward crawl trim"></label>
@@ -140,6 +160,10 @@ function render(r){
   $('connection').textContent=r.armed?'Armed · '+r.mode+gait+(r.carTestedPulses?' · tested pulses':''):'Connected · disarmed';
   $('ip').textContent='IP '+r.ip;$('pca').textContent='PCA9685 '+(r.pca?'ready':'missing');
   $('mpu').textContent='MPU6050 '+(r.mpu?'responding':'missing');
+  if($('cameraPanel').hidden){
+    $('cameraToggle').disabled=!r.cameraReady;
+    $('cameraToggle').textContent=r.cameraReady?'Show camera':'Camera unavailable';
+  }
   if(!armed){held=null;lease='';resetSteering()}
   updateControls();
 }
@@ -260,5 +284,5 @@ setInterval(poll,800);poll();
 window.addEventListener('blur',()=>{if(lease||armPending)stop('controller-blur')});
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&(lease||armPending))stop('controller-hidden')});
 window.addEventListener('pagehide',()=>{held=null;if(lease||armPending)navigator.sendBeacon('/api/stop',new URLSearchParams({source:'controller-pagehide'}))});
-</script></body></html>
+</script><script src="/camera.js" defer></script></body></html>
 )HTML";
