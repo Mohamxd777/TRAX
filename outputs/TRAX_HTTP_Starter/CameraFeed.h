@@ -10,6 +10,7 @@ httpd_handle_t cameraServer=nullptr;
 std::atomic<bool> cameraAccepting{false};
 esp_err_t cameraInitResult=ESP_ERR_INVALID_STATE;
 esp_err_t cameraServerResult=ESP_ERR_INVALID_STATE;
+bool cameraVerticalFlipApplied=false;
 
 void initCamera() {
   camera_config_t config{};
@@ -55,7 +56,14 @@ void initCamera() {
     if (config.pixel_format!=PIXFORMAT_JPEG) config.frame_size=FRAMESIZE_QQVGA;
     cameraInitResult=esp_camera_init(&config);
   }
-  if (cameraInitResult!=ESP_OK) Serial.printf("Camera init failed: 0x%x\n",unsigned(cameraInitResult));
+  if (cameraInitResult!=ESP_OK) {
+    Serial.printf("Camera init failed: 0x%x\n",unsigned(cameraInitResult));
+    return;
+  }
+  // The camera's mounting requires reversing the sensor driver's default vertical orientation.
+  sensor_t* sensor=esp_camera_sensor_get();
+  cameraVerticalFlipApplied=sensor&&sensor->set_vflip&&sensor->set_vflip(sensor,!sensor->status.vflip)==0;
+  if (!cameraVerticalFlipApplied) Serial.println("Camera vertical flip failed");
 }
 
 esp_err_t serveCameraFrame(httpd_req_t* request) {

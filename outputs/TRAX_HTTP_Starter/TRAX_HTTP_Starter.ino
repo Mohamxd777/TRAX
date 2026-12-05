@@ -474,7 +474,7 @@ void reply() {
   wifi_ps_type_t ps=WIFI_PS_NONE;
   bool psKnown=esp_wifi_get_ps(&ps)==ESP_OK;
   const esp_reset_reason_t resetReason=esp_reset_reason();
-  json="{\"version\":75,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
+  json="{\"version\":76,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
     ",\"httpListening\":"+String(server.listening()?"true":"false")+
     ",\"uptimeMs\":"+String(millis())+",\"rssi\":"+String(WiFi.RSSI())+
     ",\"resetReason\":"+String(int(resetReason))+
@@ -492,6 +492,7 @@ void reply() {
     ",\"pca\":"+String(pcaReady?"true":"false")+
     ",\"mpu\":"+String(mpuPresent?"true":"false")+
     ",\"cameraReady\":"+String(cameraFeedReady()?"true":"false")+
+    ",\"cameraVerticalFlipApplied\":"+String(cameraVerticalFlipApplied?"true":"false")+
     ",\"cameraInitError\":"+String(int(cameraInitResult))+
     ",\"cameraServerError\":"+String(int(cameraServerResult))+
     ",\"headingReady\":"+String(crawlHeading.ready()?"true":"false")+
@@ -658,7 +659,7 @@ void networkTick() {
   }
 }
 void setup() {
-  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v75");
+  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v76");
   motorMutex=xSemaphoreCreateRecursiveMutex();
   if (!motorMutex) {Serial.println("Fatal: safety mutex allocation failed");while(true)delay(1000);}
   Wire.begin(13,14,100000);Wire.setTimeOut(10);probeBus();
