@@ -98,7 +98,9 @@ export function createGateway({ siteOrigin, password, robot }) {
   let attempts = 0, attemptedSince = 0;
   const upstreamOrigin = `http://${robot.main.hostname}`;
   const headers = {
-    'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff',
+    'cache-control': 'no-store',
+    // Sign-in and sign-out forms need the browser to retain their same-origin Origin header.
+    'referrer-policy': 'same-origin', 'x-content-type-options': 'nosniff',
     'content-security-policy': `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ${origin.origin.replace(/^http/, 'ws')}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`,
   };
 

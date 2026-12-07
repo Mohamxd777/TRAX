@@ -71,11 +71,14 @@ function upgrade(headers = {}) {
 
 try {
   assert.equal((await send('/')).headers.location, '/login');
-  assert.match((await send('/login')).body.toString(), /type="password"/);
+  const loginPage = await send('/login');
+  assert.match(loginPage.body.toString(), /type="password"/);
+  assert.equal(loginPage.headers['referrer-policy'], 'same-origin');
   for (const path of ['/api/status', '/stream', '/calibrate']) assert.equal((await send(path)).status, 401);
   assert.equal((await upgrade()).status, 401);
   assert.equal(calls.length, 0);
   assert.equal((await send('/login', 'POST', { origin: 'https://another.example' }, { password })).status, 403);
+  assert.equal((await send('/login', 'POST', { origin: 'null' }, { password })).status, 403);
   assert.equal((await send('/login', 'POST', { origin: publicAddress }, { password: 'wrong' })).status, 401);
   const signedIn = await send('/login', 'POST', { origin: publicAddress }, { password });
   assert.equal(signedIn.status, 303);
