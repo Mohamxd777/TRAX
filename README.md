@@ -10,11 +10,36 @@ On Windows, `outputs/Build.ps1` builds the sketch with an installed Arduino IDE 
 
 ## Remote controller
 
-The optional Windows gateway serves the TRAX controller, camera and Car connection behind a site password. Run it on a computer that can reach TRAX over local Wi-Fi and stay online. Use the assigned HTTPS domain and agent authtoken from your [ngrok dashboard](https://dashboard.ngrok.com/).
+The optional gateway serves the TRAX controller, camera and Car connection behind a site password. Run it on a Windows computer or Android phone that can reach TRAX over local Wi-Fi and stay online. Use the assigned HTTPS domain and an agent authtoken or access token with `tunnel:start` from your [ngrok dashboard](https://dashboard.ngrok.com/).
+
+### Windows
 
 Install the [ngrok agent](https://ngrok.com/download/windows) on your PATH, or place the official executable at `work/ngrok-agent/ngrok.exe`. From PowerShell 7 run `./gateway/Start.ps1 -RobotIP <TRAX-IP>`. The local prompt asks for the assigned domain, authtoken and site password on first use. Windows encrypts the token and password in the ignored `work/trax-remote-settings.json` file for the current account. Add `-Configure` to change those settings. Run the script again with TRAX’s current IP if the hotspot assigns a new address.
 
 Keep the gateway window running while using the HTTPS site. Ctrl+C stops the tunnel. The gateway listens on loopback, checks the session on every controller and video request, and closes that session’s Car connection on sign-out. Use firmware v82 or newer, which includes the live camera and persistent Car connection.
+
+### Android phone hotspot
+
+On an ARM64 phone, install [Termux](https://f-droid.org/packages/com.termux/). Turn on mobile data and the hotspot, then confirm the local TRAX controller opens in the phone’s browser. Use the IPv4 address shown for the robot by the hotspot. In Termux, install the gateway from this repository and extract the official Linux ARM64 ngrok agent.
+
+```bash
+pkg install nodejs-lts git curl
+git clone --depth 1 https://github.com/Mohamxd777/TRAX.git
+cd TRAX
+mkdir -p work/ngrok-agent
+curl -fLo work/ngrok-agent/ngrok.tgz https://bin.ngrok.com/c/bNyj1mQVY4c/ngrok-v3-stable-linux-arm64.tgz
+tar -xzf work/ngrok-agent/ngrok.tgz -C work/ngrok-agent
+work/ngrok-agent/ngrok version
+```
+
+Start the gateway with your assigned HTTPS domain and TRAX’s current local IPv4 address. Enter the token and site password at the hidden prompts. Enter both again whenever you restart the phone gateway.
+
+```bash
+termux-wake-lock
+TRAX_NGROK_PATH="$PWD/work/ngrok-agent/ngrok" bash gateway/start-phone.sh https://your-ngrok-domain 192.168.43.123
+```
+
+Leave Termux running and the phone connected to TRAX. Test the site from a separate internet connection and check that it stays reachable with the phone’s screen locked. Ctrl+C stops the gateway. Run `termux-wake-unlock` when you finish.
 
 ## Checks
 
