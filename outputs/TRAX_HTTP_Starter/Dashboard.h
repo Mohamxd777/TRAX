@@ -182,6 +182,9 @@ async function motion(){
   busy=true;
   const mode=$('mode').value,car=mode==='car';
   const myEpoch=epoch,v=car?40:Number($('speed').value),d=held,pose=pendingPose;
+  // A neutral request during the Car pose can retry within the firmware's 600 ms watchdog.
+  const carPoseHeartbeat=car&&status?.poseChanging&&!d&&!pose;
+  const timeout=carPoseHeartbeat?180:450;
   try{
     const curve=d==='fl'?-1:d==='fr'?1:0;
     const angle=Number($('steering').value);
@@ -199,7 +202,13 @@ async function motion(){
       if(!angle&&$('headingHold').checked&&status?.headingReady)command.heading='yes';
     }
     if(pose)Object.assign(command,pose);
-    const r=await request('/api/drive',command);
+    let r;
+    try{r=await request('/api/drive',command,timeout)}
+    catch(e){
+      if(!carPoseHeartbeat||(e.name!=='AbortError'&&e.name!=='TypeError'))throw e;
+      if(myEpoch!==epoch||!armed||held||pendingPose||document.hidden)return;
+      r=await request('/api/drive',{...command,seq:++seq},timeout);
+    }
     if(myEpoch===epoch){
       if(pose)pendingPose=null;
       render(r);
@@ -257,11 +266,14 @@ $('arm').onclick=async()=>{
   try{
     const command={mode,ready:$('crawlReady').checked?'yes':''};
     if(mode==='crawl')command.gait=$('crawlGait').value;
-    const r=await request('/api/arm',command,1000);
+    const r=await request('/api/arm',command,mode==='car'?2000:1000);
     if(myEpoch!==epoch){request('/api/stop',{},1000).catch(()=>{});return}
     lease=r.lease;seq=0;render(r);
   }catch(e){if(myEpoch===epoch)failed(e)}
-  finally{armPending=false;updateControls()}
+  finally{
+    armPending=false;updateControls();
+    if(armed&&mode==='car'&&myEpoch===epoch)motion();
+  }
 };
 $('speed').oninput=()=>{$('speedText').textContent=Math.round(Number($('speed').value)*2.5)+'%'};
 for(const id of ['crawlForwardTrim','crawlBackwardTrim']){

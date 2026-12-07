@@ -11,14 +11,18 @@ assert(page.includes('<option value="single" selected>Single</option>'));
 el('crawlForwardTrim').value='45';el('crawlBackwardTrim').value='6';
 assert(!page.includes('id="carTestPulses"'),'Car uses its saved pulses without a profile checkbox');
 const dirs=['f','b','l','r','fl','fr'].map(el),calls=[],timeouts=[];
-let state={armed:false,mode:'none',calibrated:false,pca:true,mpu:false,ip:'192.0.2.10',lease:''},fail=false,latency=0,httpError=0;
+let state={armed:false,mode:'none',calibrated:false,pca:true,mpu:false,ip:'192.0.2.10',lease:''},fail=false,latency=0,httpError=0,abortedDriveRequests=0;
 const context={console,URLSearchParams,AbortController,setTimeout:(f,ms)=>{timeouts.push(ms);return setTimeout(f,ms)},clearTimeout,
  document:{getElementById:el,querySelectorAll:()=>dirs,addEventListener:(n,f)=>listeners[n]=f,hidden:false},
  window:{addEventListener:(n,f)=>listeners[n]=f},navigator:{sendBeacon:(p)=>calls.push({path:p,beacon:true})},
  setInterval:(fn)=>intervals.push(fn),fetch:async(path,opt)=>{calls.push({path,opt});if(fail)throw Error('offline');
    if(latency)await new Promise((resolve,reject)=>{const timer=setTimeout(resolve,latency);opt.signal.addEventListener('abort',()=>{clearTimeout(timer);const e=Error('aborted');e.name='AbortError';reject(e)},{once:true})});
    if(httpError&&path==='/api/drive')return {ok:false,status:httpError,json:async()=>({error:'lease expired'})};
-   if(path==='/api/arm')state={...state,armed:true,lease:'test-lease',mode:opt.body.get('mode'),crawlGait:opt.body.get('gait'),carReady:false,carTestedPulses:opt.body.get('mode')==='car'};
+   if(abortedDriveRequests&&path==='/api/drive'){
+     abortedDriveRequests--;
+     const error=Error('aborted');error.name='AbortError';throw error;
+   }
+   if(path==='/api/arm')state={...state,armed:true,lease:'test-lease',mode:opt.body.get('mode'),crawlGait:opt.body.get('gait'),carReady:false,poseChanging:opt.body.get('mode')==='car',carTestedPulses:opt.body.get('mode')==='car'};
    if(path==='/api/stop')state={...state,armed:false,lease:'',mode:'none',carReady:false,poseChanging:false,throttle:0,steer:0};
    if(path==='/api/drive'){
      state={...state,throttle:Number(opt.body.get('t')),steer:Number(opt.body.get('s'))};
@@ -155,5 +159,25 @@ const flush=()=>new Promise(r=>setImmediate(r));
  const idleCalls=calls.length;listeners.blur();listeners.pagehide();assert.equal(calls.length,idleCalls);
  await vm.runInContext('poll()',context);assert(!el('arm').disabled);
  await el('arm').onclick();listeners.pagehide();assert(calls.at(-1).beacon);
- console.log('PASS: crawl and wheel controls, separate status/control deadlines, no armed polling, safe pause and recovery');
+ await el('stop').onclick();
+ el('mode').value='car';el('mode').onchange();el('crawlReady').checked=true;el('crawlReady').onchange();
+ const carArmStart=calls.length;
+ const carArmTimeouts=timeouts.length;
+ abortedDriveRequests=1;
+ await el('arm').onclick();await flush();
+ const [arm,firstPoseHeartbeat,retry]=calls.slice(carArmStart);
+ assert.equal(arm.path,'/api/arm');
+ assert.deepEqual(calls.slice(carArmStart).map(call=>call.path),['/api/arm','/api/drive','/api/drive']);
+ assert.deepEqual(timeouts.slice(carArmTimeouts),[2000,180,180]);
+ for(const call of [firstPoseHeartbeat,retry]){
+   assert.equal(call.opt.body.get('t'),'0');assert.equal(call.opt.body.get('s'),'0');
+ }
+ assert.equal(Number(retry.opt.body.get('seq')),Number(firstPoseHeartbeat.opt.body.get('seq'))+1);
+ assert.equal(el('connection').textContent,'Armed · car · tested pulses');
+ assert(dirs.every(d=>d.disabled));
+ const failedPoseStart=calls.length;
+ abortedDriveRequests=2;await vm.runInContext('motion()',context);await flush();
+ assert.deepEqual(calls.slice(failedPoseStart).map(call=>call.path),['/api/drive','/api/drive','/api/stop']);
+ assert.equal(el('connection').textContent,'Connection delayed · controls paused');
+ console.log('PASS: crawl and wheel controls, Car pose heartbeat retry, separate deadlines, safe pause and recovery');
 })().catch(e=>{console.error(e);process.exitCode=1});
