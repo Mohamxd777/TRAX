@@ -50,6 +50,8 @@ int crawlStraightTrim=0;
 bool carArmed=false,carReady=false;
 bool poseChanging=false,carHeightChanging=false;
 bool carTestedPulses=false;
+const char* lastCarStop="none";
+uint8_t lastCarStoppedJoint=0,lastCarStoppedStep=0;
 uint8_t carPoseStep=0;
 uint8_t carCenterChannel=0;
 uint32_t carPoseAt=0;
@@ -103,6 +105,11 @@ void disarm() {
 void disarmBecause(const char* reason) {
   MotorLock lock;
   bool wasActive=calibrationPulse;
+  if (armed&&carArmed) {
+    lastCarStop=reason;
+    lastCarStoppedJoint=carCenterChannel;
+    lastCarStoppedStep=carPoseStep;
+  }
   disarm();
   if(wasActive)calAudit.endedBy=reason;
 }
@@ -110,7 +117,7 @@ bool writeLegAngle(int channel,int angle) {
   const int us=legAnglePulseUs(angle);
   const int ticks=(us*25+(legPrescale+1)/2)/(legPrescale+1);
   if (pwm.setPWM(channel,0,ticks)!=0) {
-    disarm();
+    disarmBecause("leg_pwm_failed");
     pcaReady=false;
     return false;
   }
@@ -178,6 +185,8 @@ bool crawlTick(uint32_t now) {
 }
 bool startCar() {
   if (!prepareLegPose()) return false;
+  lastCarStop="none";
+  lastCarStoppedJoint=lastCarStoppedStep=0;
   poseChanging=true;
   carCenterChannel=0;
   carPoseStep=0;
@@ -202,6 +211,16 @@ bool writeCarLift(int offset) {
 bool carDriveReady() {
   return carReady && !carHeightChanging && !poseChanging;
 }
+const char* keepCarPoseAlive(const char* token) {
+  MotorLock lock;
+  const uint32_t now=millis();
+  if (!armed || !carArmed || !pcaReady || updating || WiFi.status()!=WL_CONNECTED ||
+      throttle || steer || uint32_t(now-lastCommand)>=COMMAND_TIMEOUT_MS || lease!=token) return nullptr;
+  if (!poseChanging && !carDriveReady()) return nullptr;
+  lastCommand=now;
+  return poseChanging?"posing":"ready";
+}
+#include "CarPoseLink.h"
 bool carHeightTick(uint32_t now) {
   if (!carHeightChanging) return false;
   const int target=carHeightLevel>0?CAR_HIGH_HEIGHT_OFFSET_DEG:carHeightLevel<0?CAR_LOW_HEIGHT_OFFSET_DEG:0;
@@ -383,7 +402,8 @@ void safetyTick() {
   }
   if (armed && (WiFi.status()!=WL_CONNECTED || updating ||
                 uint32_t(millis()-lastCommand)>=COMMAND_TIMEOUT_MS)) {
-    disarm(); Serial.println("Safety stop: command lease expired / link lost");
+    disarmBecause(updating?"ota_active":WiFi.status()!=WL_CONNECTED?"wifi_lost":"command_timeout");
+    Serial.println("Safety stop: command lease expired / link lost");
   } else if (armed && poseChanging) {
     carTick(millis());
   } else if (armed && crawlArmed) {
@@ -474,7 +494,7 @@ void reply() {
   wifi_ps_type_t ps=WIFI_PS_NONE;
   bool psKnown=esp_wifi_get_ps(&ps)==ESP_OK;
   const esp_reset_reason_t resetReason=esp_reset_reason();
-  json="{\"version\":80,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
+  json="{\"version\":81,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
     ",\"httpListening\":"+String(server.listening()?"true":"false")+
     ",\"uptimeMs\":"+String(millis())+",\"rssi\":"+String(WiFi.RSSI())+
     ",\"resetReason\":"+String(int(resetReason))+
@@ -488,6 +508,9 @@ void reply() {
     ",\"carTestedPulses\":"+String(carTestedPulses?"true":"false")+
     ",\"carCenteredJoints\":"+String(carArmed?carCenterChannel:0)+
     ",\"carPoseStep\":"+String(carArmed?carPoseStep:0)+
+    ",\"carPoseLink\":"+String(carPoseServer?"true":"false")+
+    ",\"lastCarStop\":\""+lastCarStop+"\",\"lastCarStoppedJoint\":"+String(lastCarStoppedJoint)+
+    ",\"lastCarStoppedStep\":"+String(lastCarStoppedStep)+
     ",\"calibrated\":"+String(wheelsCalibrated?"true":"false")+
     ",\"pca\":"+String(pcaReady?"true":"false")+
     ",\"mpu\":"+String(mpuPresent?"true":"false")+
@@ -630,6 +653,7 @@ void networkTick() {
   if (services && (!connected || WiFi.localIP()!=serviceIP || !server.listening())) {
     pauseCameraFeed();
     disarmBecause("network_changed");server.stop();ArduinoOTA.end();services=false;
+    stopCarPoseLink();
     Serial.println("Network changed; HTTP/OTA stopped and motion disarmed");
   }
   if (connected && !services && (!lastServiceTry || uint32_t(millis()-lastServiceTry)>=2000)) {
@@ -640,6 +664,7 @@ void networkTick() {
     server.begin();services=server.listening();
     if(!services){ArduinoOTA.end();Serial.println("HTTP bind failed; retrying services in 2 seconds");return;}
     resumeCameraFeed();
+    startCarPoseLink();
     Serial.printf("IP %s | gateway %s | RSSI %d dBm\n",serviceIP.toString().c_str(),
       WiFi.gatewayIP().toString().c_str(),WiFi.RSSI());
     Serial.printf("HTTP listening: http://%s/ | http://TRAX.local/\n",serviceIP.toString().c_str());
@@ -659,7 +684,7 @@ void networkTick() {
   }
 }
 void setup() {
-  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v80");
+  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v81");
   motorMutex=xSemaphoreCreateRecursiveMutex();
   if (!motorMutex) {Serial.println("Fatal: safety mutex allocation failed");while(true)delay(1000);}
   Wire.begin(13,14,100000);Wire.setTimeOut(10);probeBus();

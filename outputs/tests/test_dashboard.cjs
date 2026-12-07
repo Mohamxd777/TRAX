@@ -12,9 +12,9 @@ el('crawlForwardTrim').value='45';el('crawlBackwardTrim').value='6';
 assert(!page.includes('id="carTestPulses"'),'Car uses its saved pulses without a profile checkbox');
 const dirs=['f','b','l','r','fl','fr'].map(el),calls=[],timeouts=[];
 let state={armed:false,mode:'none',calibrated:false,pca:true,mpu:false,ip:'192.0.2.10',lease:''},fail=false,latency=0,httpError=0,abortedDriveRequests=0;
-const context={console,URLSearchParams,AbortController,setTimeout:(f,ms)=>{timeouts.push(ms);return setTimeout(f,ms)},clearTimeout,
+const context={console,URL,URLSearchParams,AbortController,performance,setTimeout:(f,ms)=>{timeouts.push(ms);return setTimeout(f,ms)},clearTimeout,
  document:{getElementById:el,querySelectorAll:()=>dirs,addEventListener:(n,f)=>listeners[n]=f,hidden:false},
- window:{addEventListener:(n,f)=>listeners[n]=f},navigator:{sendBeacon:(p)=>calls.push({path:p,beacon:true})},
+ window:{location:{href:'http://192.0.2.10/'},addEventListener:(n,f)=>listeners[n]=f},navigator:{sendBeacon:(p)=>calls.push({path:p,beacon:true})},
  setInterval:(fn)=>intervals.push(fn),fetch:async(path,opt)=>{calls.push({path,opt});if(fail)throw Error('offline');
    if(latency)await new Promise((resolve,reject)=>{const timer=setTimeout(resolve,latency);opt.signal.addEventListener('abort',()=>{clearTimeout(timer);const e=Error('aborted');e.name='AbortError';reject(e)},{once:true})});
    if(httpError&&path==='/api/drive')return {ok:false,status:httpError,json:async()=>({error:'lease expired'})};
@@ -179,5 +179,35 @@ const flush=()=>new Promise(r=>setImmediate(r));
  abortedDriveRequests=2;await vm.runInContext('motion()',context);await flush();
  assert.deepEqual(calls.slice(failedPoseStart).map(call=>call.path),['/api/drive','/api/drive','/api/stop']);
  assert.equal(el('connection').textContent,'Connection delayed · controls paused');
- console.log('PASS: crawl and wheel controls, Car pose heartbeat retry, separate deadlines, safe pause and recovery');
+
+ let socket;
+ context.WebSocket=class {
+   static OPEN=1;
+   constructor(url){socket=this;this.url=String(url);this.readyState=0;this.messages=[]}
+   send(message){this.messages.push(message)}
+   close(){this.readyState=3;this.onclose?.()}
+ };
+ state.carPoseLink=true;
+ await vm.runInContext('poll()',context);
+ await el('arm').onclick();await flush();
+ assert.equal(socket.url,'ws://192.0.2.10:82/car-pose');
+ socket.readyState=1;socket.onopen();socket.onmessage({data:'posing'});
+ const beforeSocketBeat=calls.length;
+ await vm.runInContext('motion()',context);
+ assert.equal(calls.length,beforeSocketBeat,'The open pose link replaces HTTP heartbeats');
+ assert.deepEqual(socket.messages,['test-lease','test-lease']);
+ assert(dirs.every(d=>d.disabled));
+ state.poseChanging=false;state.carReady=true;socket.onmessage({data:'ready'});await flush();
+ assert(dirs.every(d=>!d.disabled));
+ assert.equal(socket.readyState,1,'Keep the connection while Car is ready and parked');
+ await vm.runInContext('motion()',context);
+ assert.equal(calls.length,beforeSocketBeat);
+ dirs[0].onpointerdown({preventDefault(){},pointerId:1});await flush();
+ assert.equal(calls.at(-1).path,'/api/drive');
+ assert.equal(calls.at(-1).opt.body.get('t'),'40');
+ assert.equal(socket.readyState,3,'A steering or drive command uses the regular control path');
+ dirs[0].onpointerup();await flush();
+ assert.equal(calls.at(-1).opt.body.get('t'),'0');
+ await el('stop').onclick();
+ console.log('PASS: crawl and wheel controls, persistent Car pose link, safe HTTP fallback, pause and recovery');
 })().catch(e=>{console.error(e);process.exitCode=1});
