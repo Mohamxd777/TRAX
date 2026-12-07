@@ -8,6 +8,14 @@ Copy `outputs/TRAX_HTTP_Starter/Secrets.example.h` to `Secrets.h` in the same di
 
 On Windows, `outputs/Build.ps1` builds the sketch with an installed Arduino IDE and checks the OTA image size.
 
+## Remote controller
+
+The optional Windows gateway serves the TRAX controller, camera and Car connection behind a site password. Run it on a computer that can reach TRAX over local Wi-Fi and stay online. Use the assigned HTTPS domain and agent authtoken from your [ngrok dashboard](https://dashboard.ngrok.com/).
+
+Install the [ngrok agent](https://ngrok.com/download/windows) on your PATH, or place the official executable at `work/ngrok-agent/ngrok.exe`. From PowerShell 7 run `./gateway/Start.ps1 -RobotIP <TRAX-IP>`. The local prompt asks for the assigned domain, authtoken and site password on first use. Windows encrypts the token and password in the ignored `work/trax-remote-settings.json` file for the current account. Add `-Configure` to change those settings. Run the script again with TRAX’s current IP if the hotspot assigns a new address.
+
+Keep the gateway window running while using the HTTPS site. Ctrl+C stops the tunnel. The gateway listens on loopback, checks the session on every controller and video request, and closes that session’s Car connection on sign-out. Use firmware v82 or newer, which includes the live camera and persistent Car connection.
+
 ## Checks
 
 With Node.js, Python, and a C++17-capable `g++` on your path, run these commands from the repository root.
@@ -16,6 +24,7 @@ With Node.js, Python, and a C++17-capable `g++` on your path, run these commands
 node outputs/tests/test_dashboard.cjs
 node outputs/tests/test_camera.cjs
 node outputs/tests/test_calibration_page.cjs
+node gateway/test-gateway.mjs
 python outputs/tests/test_safety.py
 python outputs/tests/test_network.py
 ```

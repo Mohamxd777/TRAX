@@ -58,7 +58,7 @@ const char CAMERA_JS[] PROGMEM = R"CAMERAJS(
   const image=view.getContext('2d',{willReadFrequently:true});
   const boxes=overlay.getContext('2d');
   const streamUrl=new URL('/stream',window.location.href);
-  streamUrl.port='81';
+  if(!document.documentElement?.hasAttribute('data-trax-gateway'))streamUrl.port='81';
   const frameTimeoutMs=4500,liveFrameMs=1100,expiredFrameMs=3500;
   const maxJpegBytes=128*1024;
   let open=false,session=0,timer,freshnessTimer,request,detector,detecting=false,detectorFailed=false;

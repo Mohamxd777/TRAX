@@ -189,7 +189,8 @@ function sendCarPoseHeartbeat(){
   if(!status?.carPoseLink||carPoseLinkFailed||typeof WebSocket!=='function')return false;
   if(!carPoseSocket){
     const url=new URL('/car-pose',window.location.href);
-    url.protocol='ws:';url.port='82';
+    url.protocol=url.protocol==='https:'?'wss:':'ws:';
+    if(!document.documentElement?.hasAttribute('data-trax-gateway'))url.port='82';
     let socket;
     try{socket=new WebSocket(url)}catch{carPoseLinkFailed=true;return false}
     carPoseSocket=socket;
