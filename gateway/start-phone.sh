@@ -11,6 +11,10 @@ for dependency in node curl "$agent"; do
   command -v "$dependency" >/dev/null || fail "Missing executable: $dependency"
 done
 
+if [[ -n ${PREFIX:-} && -r $PREFIX/etc/tls/cert.pem ]]; then
+  export SSL_CERT_FILE=${SSL_CERT_FILE:-$PREFIX/etc/tls/cert.pem}
+fi
+
 site_host=$(node --input-type=module -e '
   import { isIPv4 } from "node:net";
   const [siteOrigin, robotIP] = process.argv.slice(1);

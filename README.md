@@ -23,7 +23,7 @@ Keep the gateway window running while using the HTTPS site. Ctrl+C stops the tun
 On an ARM64 phone, install [Termux](https://f-droid.org/packages/com.termux/). Turn on mobile data and the hotspot, then confirm the local TRAX controller opens in the phone’s browser. Use the IPv4 address shown for the robot by the hotspot. In Termux, install the gateway from this repository and extract the official Linux ARM64 ngrok agent.
 
 ```bash
-pkg install nodejs-lts git curl
+pkg install nodejs-lts git curl openssl libc++ ca-certificates
 git clone --depth 1 https://github.com/Mohamxd777/TRAX.git
 cd TRAX
 mkdir -p work/ngrok-agent
