@@ -1,3 +1,6 @@
+#requires -Version 7.0
+#requires -Modules Microsoft.PowerShell.Security
+
 param(
     [string]$RobotIP,
     [switch]$Configure,
