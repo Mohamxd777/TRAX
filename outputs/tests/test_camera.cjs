@@ -45,7 +45,7 @@ assert.deepEqual(detectPrintedMarker(0),[],'Ignore markers outside the fourth-fl
 async function checkCameraControls(){
   const els=new Map(),timers=new Map(),events={},requests=[],drawn=[];
   let now=1000,job=0,detector,videoStatus=200,frameDelay=300,decodeDelay=0;
-  let activeBitmaps=0,activeRequests=0,imageClears=0;
+  let activeBitmaps=0,activeRequests=0,imageClears=0,remote=false;
   const context={drawImage(bitmap){drawn.push(bitmap.marker)},clearRect(){},beginPath(){},moveTo(){},lineTo(){},closePath(){},stroke(){},
     getImageData(){return {data:new Uint8ClampedArray(320*240*4)}}};
   function el(id){
@@ -56,7 +56,7 @@ async function checkCameraControls(){
   const schedule=(fn,ms)=>{timers.set(++job,{fn,at:now+ms});return job};
   const jpeg=marker=>[0,0,0,4,0xff,0xd8,marker,0xd9];
   const browser={URL,Blob,AbortController,performance:{now:()=>now},
-    document:{getElementById:el,hidden:false,addEventListener:(event,fn)=>events[event]=fn},
+    document:{getElementById:el,documentElement:{hasAttribute:()=>remote},hidden:false,addEventListener:(event,fn)=>events[event]=fn},
     window:{location:{href:'http://192.0.2.71/'},addEventListener:(event,fn)=>events[event]=fn},
     setTimeout:schedule,clearTimeout:id=>timers.delete(id),
     fetch:async(url,options)=>{
@@ -64,6 +64,12 @@ async function checkCameraControls(){
       assert.equal(++activeRequests,1,'Keep only one camera stream open');
       const status=videoStatus;
       if(status!==200){activeRequests--;return {ok:false,status}}
+      if(remote){
+        return {ok:true,status,arrayBuffer:async()=>{
+          activeRequests--;
+          return Uint8Array.from(jpeg(1).slice(4)).buffer;
+        }};
+      }
       let index=0,closed=false;
       const chunks=[jpeg(1).slice(0,2),jpeg(1).slice(2,6),jpeg(1).slice(6),[...jpeg(2),...jpeg(3)]];
       function close(){if(!closed){closed=true;activeRequests--}}
@@ -155,7 +161,22 @@ async function checkCameraControls(){
   assert.deepEqual(drawn,[1,1],'A decode from a closed preview must not draw');
   assert.equal(activeBitmaps,0);
   assert.equal(activeRequests,0);
-  console.log('PASS: marker detection, streamed JPEGs, frame dropping, recovery, stale-frame removal and pause');
+
+  remote=true;decodeDelay=0;drawn.length=requests.length=0;
+  browser.window.location.href='https://trax-test.example.com/';
+  vm.runInNewContext(cameraAsset('CAMERA_JS'),browser);
+  el('cameraToggle').onclick();await flush();
+  assert.deepEqual(drawn,[1]);
+  assert.equal(requests[0].url,'https://trax-test.example.com/frame.jpg');
+  await advance(399);assert.equal(requests.length,1);
+  videoStatus=503;
+  await advance(1);assert.equal(requests.length,2);
+  await advance(1999);assert.equal(requests.length,2,'Remote failures give the control link time to recover');
+  videoStatus=200;
+  await advance(1);assert.deepEqual(drawn,[1,1]);
+  el('cameraToggle').onclick();await flush();
+  assert.equal(timers.size,0);
+  console.log('PASS: marker detection, local streams, remote snapshots, recovery, stale-frame removal and pause');
 }
 
 checkCameraControls().catch(error=>{console.error(error);process.exitCode=1});

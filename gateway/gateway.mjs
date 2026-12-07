@@ -159,7 +159,7 @@ export function createGateway({ siteOrigin, password, robot }) {
       if (request.method === 'GET') {
         if (path === '/') return send(200, dashboard, 'text/html; charset=utf-8');
         if (path === '/camera.js') return send(200, camera, 'text/javascript; charset=utf-8');
-        if (path === '/stream') return proxyHttp(request, response, path, robot.camera, upstreamOrigin, headers);
+        if (path === '/frame.jpg' || path === '/stream') return proxyHttp(request, response, path, robot.camera, upstreamOrigin, headers);
         if (getRoutes.has(path)) return proxyHttp(request, response, path, robot.main, upstreamOrigin, headers);
       }
       if (request.method === 'POST' && postRoutes.has(path)) {

@@ -13,7 +13,10 @@ const fakeRobot = createServer(async (req, res) => {
     data.body = Buffer.concat(chunks).toString();
   }
   calls.push(data);
-  if (req.url === '/stream') {
+  if (req.url === '/frame.jpg') {
+    res.writeHead(200, { 'content-type': 'image/jpeg' });
+    res.end(Buffer.from([255, 216, 255, 217]));
+  } else if (req.url === '/stream') {
     res.writeHead(200, { 'content-type': 'application/octet-stream' });
     res.write(Buffer.from([0, 0, 0, 4]));
     res.end(Buffer.from([255, 216, 255, 217]));
@@ -74,7 +77,7 @@ try {
   const loginPage = await send('/login');
   assert.match(loginPage.body.toString(), /type="password"/);
   assert.equal(loginPage.headers['referrer-policy'], 'same-origin');
-  for (const path of ['/api/status', '/stream', '/calibrate']) assert.equal((await send(path)).status, 401);
+  for (const path of ['/api/status', '/frame.jpg', '/stream', '/calibrate']) assert.equal((await send(path)).status, 401);
   assert.equal((await upgrade()).status, 401);
   assert.equal(calls.length, 0);
   assert.equal((await send('/login', 'POST', { origin: 'https://another.example' }, { password })).status, 403);
@@ -93,6 +96,9 @@ try {
   assert.equal(stop.status, 200);
   assert.deepEqual(calls.pop(), { path: '/api/stop', method: 'POST', origin: 'http://127.0.0.1', cookie: undefined, body: 'source=test' });
   assert.deepEqual((await send('/stream', 'GET', { cookie })).body, Buffer.from([0, 0, 0, 4, 255, 216, 255, 217]));
+  const snapshot = await send('/frame.jpg', 'GET', { cookie });
+  assert.equal(snapshot.headers['content-type'], 'image/jpeg');
+  assert.deepEqual(snapshot.body, Buffer.from([255, 216, 255, 217]));
   assert.equal((await send('/api/anything-else', 'POST', { cookie, origin: publicAddress }, { test: 'no' })).status, 404);
   assert.equal((await upgrade({ cookie, origin: 'https://another.example' })).status, 403);
   const active = await upgrade({ cookie });
