@@ -112,8 +112,8 @@ tests=r'''
 int main(){
  loadWheelCalibration();
  const auto expectedLegUs=[](int channel,int angle){
-   if(channel==5)angle=std::min(angle+3,LEG_LIFT_MAX_DEG);
-   if(channel==6)angle=std::max(angle-3,LEG_LIFT_MIN_DEG);
+   if(channel==5)angle=std::min(angle+30,LEG_LIFT_MAX_DEG);
+   if(channel==6)angle=std::max(angle-30,LEG_LIFT_MIN_DEG);
    return legAnglePulseUs(angle);
  };
  const auto ticksAt=[](int us){return (us*25+61)/122;};
