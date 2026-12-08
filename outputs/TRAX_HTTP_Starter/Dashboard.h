@@ -103,13 +103,13 @@ details{margin-top:10px;color:var(--muted)}summary{cursor:pointer}
 <script>
 const $=id=>document.getElementById(id),buttons=[...document.querySelectorAll('[data-dir]')];
 let held=null,armed=false,online=false,lease='',seq=0,busy=false,polling=false,epoch=0,failures=0,armPending=false,status=null;
-let pendingPose=null;
+let pendingPose=null,recovering=false;
 let carPoseSocket=null,carPoseLinkFailed=false,carPoseAckAt=0,carIdleAxle=0;
 async function request(path,data,timeout=450){const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),timeout);try{const r=await fetch(path,{method:data?'POST':'GET',body:data?new URLSearchParams(data):undefined,cache:'no-store',signal:abort.signal});const j=await r.json();if(!r.ok){const e=Error(j.error||`HTTP ${r.status}`);e.status=r.status;throw e}return j}finally{clearTimeout(timer)}}
 function updateControls(){
   const mode=$('mode').value,car=mode==='car',legs=mode!=='wheels',remoteArmed=online&&status?.armed;
   const calibrated=!!status?.calibrated;
-  const canDrive=armed&&!pendingPose&&!status?.poseChanging&&(!car||status?.carReady);
+  const canDrive=armed&&!recovering&&!pendingPose&&!status?.poseChanging&&(!car||status?.carReady);
   const canSetPose=canDrive&&!held&&!status.throttle&&!status.steer&&!status.crawlSettling;
   $('carHeightHigh').disabled=$('carHeightNormal').disabled=$('carHeightLow').disabled=!car||!canSetPose;
   $('steeringRow').hidden=!legs;
@@ -211,24 +211,24 @@ function sendCarPoseHeartbeat(){
   }
   if(carPoseSocket.readyState!==WebSocket.OPEN)return false;
   if(performance.now()-carPoseAckAt>=450){
-    failed(Error('Car stance connection timed out'));
+    closeCarPoseLink();carPoseLinkFailed=true;
+    return false;
   }else if(!carPoseSocket.bufferedAmount){
     carPoseSocket.send(lease);
   }
   return true;
 }
 async function motion(){
-  if(!armed||document.hidden)return;
+  if(!armed||busy||document.hidden)return;
   const mode=$('mode').value,car=mode==='car';
   const myEpoch=epoch,v=car?40:Number($('speed').value),d=held,pose=pendingPose;
   const carPoseHeartbeat=car&&status?.poseChanging&&!d&&!pose;
   const carIdleHeartbeat=car&&status?.carReady&&!status.throttle&&!status.steer&&
     !d&&!pose&&Number($('steering').value)===carIdleAxle;
   if((carPoseHeartbeat||carIdleHeartbeat)&&sendCarPoseHeartbeat())return;
-  if(busy)return;
   busy=true;
   // The HTTP fallback can retry one neutral request within the firmware's watchdog.
-  const timeout=carPoseHeartbeat?180:450;
+  const timeout=carPoseHeartbeat?180:250;
   try{
     const curve=d==='fl'?-1:d==='fr'?1:0;
     const angle=Number($('steering').value);
@@ -249,10 +249,19 @@ async function motion(){
     let r;
     try{r=await request('/api/drive',command,timeout)}
     catch(e){
-      if(!carPoseHeartbeat||(e.name!=='AbortError'&&e.name!=='TypeError'))throw e;
-      if(myEpoch!==epoch||!armed||held||pendingPose||document.hidden)return;
-      if(carPoseSocket?.readyState===1||!status?.poseChanging)return;
-      r=await request('/api/drive',{...command,seq:++seq},timeout);
+      if(e.name!=='AbortError'&&e.name!=='TypeError')throw e;
+      if(myEpoch!==epoch||!armed||document.hidden)return;
+      held=null;pendingPose=null;recovering=true;
+      closeCarPoseLink();updateControls();
+      $('message').textContent='Confirming stop…';
+      const neutral={lease,seq:++seq,t:0,s:0};
+      if(car)neutral.axle=carIdleAxle;
+      r=await request('/api/drive',neutral,carPoseHeartbeat?180:250);
+      if(myEpoch===epoch){
+        recovering=false;render(r);
+        if(armed)$('message').textContent='Stopped. Press a direction to drive.';
+      }
+      return;
     }
     if(myEpoch===epoch&&(!carPoseHeartbeat||status?.poseChanging||!r.poseChanging)){
       if(pose)pendingPose=null;
@@ -261,7 +270,7 @@ async function motion(){
     }
   }catch(e){if(myEpoch===epoch)failed(e)}
   finally{
-    busy=false;
+    recovering=false;busy=false;
     if(armed&&(myEpoch!==epoch||held!==d||pendingPose))motion();
   }
 }
