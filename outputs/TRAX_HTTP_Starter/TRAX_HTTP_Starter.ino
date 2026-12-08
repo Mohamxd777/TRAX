@@ -116,6 +116,10 @@ void disarmBecause(const char* reason) {
   if(wasActive)calAudit.endedBy=reason;
 }
 bool writeLegAngle(int channel,int angle) {
+  // Mirrored front lifts: positive on CH5 and negative on CH6 raise the feet.
+  constexpr int frontLiftTrimDeg=3;
+  if (channel==5 || channel==6)
+    angle=constrain(angle+(channel==5?frontLiftTrimDeg:-frontLiftTrimDeg),LEG_LIFT_MIN_DEG,LEG_LIFT_MAX_DEG);
   const int us=legAnglePulseUs(angle);
   const int ticks=(us*25+(legPrescale+1)/2)/(legPrescale+1);
   if (pwm.setPWM(channel,0,ticks)!=0) {
@@ -507,7 +511,7 @@ void reply() {
   wifi_ps_type_t ps=WIFI_PS_NONE;
   bool psKnown=esp_wifi_get_ps(&ps)==ESP_OK;
   const esp_reset_reason_t resetReason=esp_reset_reason();
-  json="{\"version\":87,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
+  json="{\"version\":88,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
     ",\"httpListening\":"+String(server.listening()?"true":"false")+
     ",\"uptimeMs\":"+String(millis())+",\"rssi\":"+String(WiFi.RSSI())+
     ",\"resetReason\":"+String(int(resetReason))+
@@ -702,7 +706,7 @@ void networkTick() {
   }
 }
 void setup() {
-  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v87");
+  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v88");
   motorMutex=xSemaphoreCreateRecursiveMutex();
   if (!motorMutex) {Serial.println("Fatal: safety mutex allocation failed");while(true)delay(1000);}
   Wire.begin(13,14,100000);Wire.setTimeOut(10);probeBus();

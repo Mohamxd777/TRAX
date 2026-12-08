@@ -111,6 +111,11 @@ void reply(){server.code=200;}void error(int c,const char*){server.code=c;}
 tests=r'''
 int main(){
  loadWheelCalibration();
+ const auto expectedLegUs=[](int channel,int angle){
+   if(channel==5)angle=std::min(angle+3,LEG_LIFT_MAX_DEG);
+   if(channel==6)angle=std::max(angle-3,LEG_LIFT_MIN_DEG);
+   return legAnglePulseUs(angle);
+ };
  const auto ticksAt=[](int us){return (us*25+61)/122;};
  pcaReady=true;armed=false;throttle=20;assert(!applyDrive(0));assert(pwm.channels.empty());
  armed=true;lease="old";lastCommand=100;now=699;safetyTick();assert(armed);
@@ -278,7 +283,7 @@ int main(){
  assert(server.code==200&&armed&&crawlArmed&&crawlGait.pattern==&CRAWL_PATTERNS[0]&&pwm.channels.size()==8);
  for (int i=0;i<8;i++){
    const int angle=i<4?stanceYaw[i]:stanceAngles[i-4];
-   assert(pwm.channels[i]==i&&pwm.ticks[i]==(legAnglePulseUs(angle)*25+61)/122);
+   assert(pwm.channels[i]==i&&pwm.ticks[i]==ticksAt(expectedLegUs(i,angle)));
  }
  server.args={{"t","20"},{"s","0"},{"seq","1"},{"lease",lease}};
  const auto commandAt=now;
@@ -319,14 +324,14 @@ int main(){
      assert(pwm.channels.size()==unsigned(channel)&&!carReady);
      now++;lastCommand=now;safetyTick();
      assert(pwm.channels.size()==unsigned(channel+1)&&pwm.channels.back()==channel);
-     assert(pwm.ticks.back()==ticksAt(LEG_CENTER_US));
+     assert(pwm.ticks.back()==ticksAt(expectedLegUs(channel,90)));
    }
    for(int step=0;step<CAR_POSE_STEPS;step++){
      now+=POSE_STEP_MS[(step+2)%3]-1;safetyTick();
      assert(!carReady&&pwm.channels.size()==unsigned(8+step));
      now++;safetyTick();
      assert(!carReady&&pwm.channels.size()==unsigned(9+step));
-     assert(pwm.channels.back()==poseChannels[step]&&pwm.ticks.back()==ticksAt(legAnglePulseUs(poseAngles[step])));
+     assert(pwm.channels.back()==poseChannels[step]&&pwm.ticks.back()==ticksAt(expectedLegUs(poseChannels[step],poseAngles[step])));
      server.args={{"t","20"},{"s","0"},{"seq",std::to_string(step+1)},{"lease",lease}};
      server.call("/api/drive");assert(server.code==200&&throttle==0&&steer==0);
      for(int ch=8;ch<12;ch++)assert(readPCAWord(0x08+4*ch)==4096);
@@ -390,7 +395,7 @@ int main(){
        assert(abs(carLiftOffset-previous)==CAR_HEIGHT_STEP_DEG&&!carDriveReady());
      }
      for(int leg=0;leg<4;leg++){
-       assert(readPCAWord(0x08+4*(leg+4))==ticksAt(legAnglePulseUs(90+(leg%2?-1:1)*offset)));
+       assert(readPCAWord(0x08+4*(leg+4))==ticksAt(expectedLegUs(leg+4,90+(leg%2?-1:1)*offset)));
        assert(readPCAWord(0x08+4*(leg+8))==4096);
      }
      now+=CAR_HEIGHT_SETTLE_MS;safetyTick();
@@ -477,7 +482,7 @@ int main(){
    if(hasLiftedFoot)for(size_t k=writes;k<pwm.channels.size();k++)assert(pwm.channels[k]>=4&&pwm.channels[k]<8);
  }
  assert(!crawlMoving&&armed);
- for(int ch=0;ch<8;ch++)assert(readPCAWord(0x08+4*ch)==ticksAt(legAnglePulseUs(crawlStanceAngle(ch))));
+ for(int ch=0;ch<8;ch++)assert(readPCAWord(0x08+4*ch)==ticksAt(expectedLegUs(ch,crawlStanceAngle(ch))));
  server.args["seq"]="3";server.args["gait"]="trot";server.call("/api/drive");
  assert(server.code==200&&crawlGait.pattern==findCrawlPattern("trot"));
  server.args.erase("gait");server.args["seq"]="4";server.args["mode"]="car";
@@ -486,7 +491,7 @@ int main(){
    for(int step=0;step<CAR_POSE_STEPS;step++){
      now+=POSE_STEP_MS[(step+2)%3];lastCommand=now;safetyTick();
      assert(poseChanging&&carPoseStep==step+1&&pwm.channels.back()==channels[step]);
-     assert(pwm.ticks.back()==ticksAt(legAnglePulseUs(angles[step])));
+     assert(pwm.ticks.back()==ticksAt(expectedLegUs(channels[step],angles[step])));
      for(int ch=8;ch<12;ch++)assert(readPCAWord(0x08+4*ch)==4096);
    }
    now+=POSE_STEP_MS[2];safetyTick();assert(!poseChanging&&lease==switchLease);
