@@ -502,12 +502,13 @@ void error(int code,const char* message) {
 }
 void reply() {
   safetyTick();
+  server.client().setNoDelay(true);
   String json;
   { MotorLock lock;
   wifi_ps_type_t ps=WIFI_PS_NONE;
   bool psKnown=esp_wifi_get_ps(&ps)==ESP_OK;
   const esp_reset_reason_t resetReason=esp_reset_reason();
-  json="{\"version\":87,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
+  json="{\"version\":90,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
     ",\"httpListening\":"+String(server.listening()?"true":"false")+
     ",\"uptimeMs\":"+String(millis())+",\"rssi\":"+String(WiFi.RSSI())+
     ",\"resetReason\":"+String(int(resetReason))+
@@ -702,7 +703,7 @@ void networkTick() {
   }
 }
 void setup() {
-  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v87");
+  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v90");
   motorMutex=xSemaphoreCreateRecursiveMutex();
   if (!motorMutex) {Serial.println("Fatal: safety mutex allocation failed");while(true)delay(1000);}
   Wire.begin(13,14,100000);Wire.setTimeOut(10);probeBus();
@@ -725,6 +726,8 @@ void setup() {
   });
   initCamera();
   WiFi.persistent(false);WiFi.setHostname("TRAX");WiFi.mode(WIFI_STA);
+  // Keep the station on one 20 MHz channel on the 2.4 GHz hotspot.
+  esp_wifi_set_bandwidth(WIFI_IF_STA,WIFI_BW_HT20);
   WiFi.setSleep(false); // Keep packet reception awake for short control deadlines.
   WiFi.setAutoReconnect(true);WiFi.begin(WIFI_SSID,WIFI_PASS);
   lastWiFiTry=millis(); Serial.println("WiFi connecting asynchronously; all outputs OFF");

@@ -384,7 +384,13 @@ async function poll(){
       if(myEpoch!==epoch)return;
     }
     render(r);
-  }catch(e){if(myEpoch===epoch)failed(e)}
+  }catch(e){
+    if(myEpoch!==epoch)return;
+    if(!lease && !status?.armed && online && !e.status && failures===0){
+      failures=1;online=false;updateControls();
+      $('message').textContent='Checking controller status…';
+    }else failed(e);
+  }
   finally{polling=false}
 }
 setInterval(poll,800);poll();
