@@ -104,6 +104,23 @@ details{margin-top:10px;color:var(--muted)}summary{cursor:pointer}
 const $=id=>document.getElementById(id),buttons=[...document.querySelectorAll('[data-dir]')];
 let held=null,armed=false,online=false,lease='',seq=0,busy=false,polling=false,epoch=0,failures=0,armPending=false,status=null;
 let pendingPose=null,recovering=false;
+try{lease=sessionStorage.getItem('trax.owner')||''}catch{}
+function rememberOwner(value){
+  lease=value;
+  try{sessionStorage.setItem('trax.owner',value)}catch{}
+}
+function legSession(){return !!lease&&$('mode').value!=='wheels'}
+function neutral(r){return {lease,seq:++seq,t:0,s:0,resumeToken:r?.resumeToken||''}}
+function pauseController(){
+  epoch++;held=null;pendingPose=null;armed=false;online=false;closeCarPoseLink();
+  $('connection').textContent='Checking TRAX';updateControls();
+}
+function leaveControls(){
+  if(!lease&&!armPending)return;
+  if(!legSession()){stop();return}
+  pauseController();
+  navigator.sendBeacon('/api/drive',new URLSearchParams(neutral(status)));
+}
 let carPoseSocket=null,carPoseLinkFailed=false,carPoseAckAt=0,carIdleAxle=0;
 async function request(path,data,timeout=450){const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),timeout);try{const r=await fetch(path,{method:data?'POST':'GET',body:data?new URLSearchParams(data):undefined,cache:'no-store',signal:abort.signal});const j=await r.json();if(!r.ok){const e=Error(j.error||`HTTP ${r.status}`);e.status=r.status;throw e}return j}finally{clearTimeout(timer)}}
 function updateControls(){
@@ -114,7 +131,7 @@ function updateControls(){
   $('carHeightHigh').disabled=$('carHeightNormal').disabled=$('carHeightLow').disabled=!car||!canSetPose;
   $('steeringRow').hidden=!legs;
   $('steering').disabled=$('steeringCenter').disabled=!legs||!canDrive;
-  $('mode').disabled=!!remoteArmed||armPending;
+  $('mode').disabled=!!remoteArmed||armPending||!!lease;
   $('crawlGaitRow').hidden=mode!=='crawl';
   $('crawlGait').disabled=armPending||(remoteArmed&&(!armed||!canSetPose));
   $('switchMode').hidden=!armed||!legs;
@@ -168,15 +185,15 @@ function render(r){
     $('cameraToggle').disabled=!r.cameraReady;
     $('cameraToggle').textContent=r.cameraReady?'Show camera':'Camera unavailable';
   }
-  if(!armed){held=null;lease='';carIdleAxle=0;resetSteering()}
+  if(!armed){held=null;rememberOwner('');carIdleAxle=0;resetSteering()}
   if(!armed||r.mode!=='car'||r.throttle||r.steer||(!r.poseChanging&&!r.carReady)){
     closeCarPoseLink();carPoseLinkFailed=false;
   }
   updateControls();
 }
-function failed(e){const wasArmed=armed;held=null;pendingPose=null;armed=false;online=false;lease='';epoch++;closeCarPoseLink();if(!e.status)failures++;$('connection').textContent=e.status?'Connected · controls paused':failures>=3?'Disconnected':'Connection delayed · controls paused';updateControls();$('message').textContent=e.name==='AbortError'?'Waiting for TRAX to respond…':e.message;if(wasArmed)request('/api/stop',{},1000).catch(()=>{})}
+function failed(e){if(legSession()){pauseController();return}const wasArmed=armed;held=null;pendingPose=null;armed=false;online=false;lease='';epoch++;closeCarPoseLink();if(!e.status)failures++;$('connection').textContent=e.status?'Connected · controls paused':failures>=3?'Disconnected':'Connection delayed · controls paused';updateControls();$('message').textContent=e.name==='AbortError'?'Waiting for TRAX to respond…':e.message;if(wasArmed)request('/api/stop',{},1000).catch(()=>{})}
 async function stop(source='controller-stop'){
-  held=null;pendingPose=null;lease='';armed=false;closeCarPoseLink();
+  held=null;pendingPose=null;rememberOwner('');armed=false;closeCarPoseLink();
   const myEpoch=++epoch;updateControls();
   try{const r=await request('/api/stop',{source},1000);if(myEpoch===epoch)render(r)}
   catch(e){if(myEpoch===epoch)failed(e)}
@@ -232,7 +249,7 @@ async function motion(){
   try{
     const curve=d==='fl'?-1:d==='fr'?1:0;
     const angle=Number($('steering').value);
-    const command={lease,seq:++seq,t:d==='f'||curve?v:d==='b'?-v:0,s:d==='r'?v:d==='l'?-v:0};
+    const command={lease,resumeToken:status?.resumeToken||'',seq:++seq,t:d==='f'||curve?v:d==='b'?-v:0,s:d==='r'?v:d==='l'?-v:0};
     if(car){
       command.axle=curve?curve*15:command.s?0:angle;
     }else if(curve)command.s=curve*Math.round(v/2);
@@ -254,9 +271,9 @@ async function motion(){
       held=null;pendingPose=null;recovering=true;
       closeCarPoseLink();updateControls();
       $('message').textContent='Confirming stop�';
-      const neutral={lease,seq:++seq,t:0,s:0};
-      if(car)neutral.axle=carIdleAxle;
-      r=await request('/api/drive',neutral,carPoseHeartbeat?180:250);
+      const hold=neutral(status);
+      if(car)hold.axle=carIdleAxle;
+      r=await request('/api/drive',hold,carPoseHeartbeat?180:250);
       if(myEpoch===epoch){
         recovering=false;render(r);
         if(armed)$('message').textContent='Stopped. Press a direction to drive.';
@@ -282,7 +299,7 @@ function releaseDirection(){
 for(const b of buttons){
   b.onpointerdown=e=>{if(b.disabled||held)return;e.preventDefault();held=b.dataset.dir;b.setPointerCapture(e.pointerId);updateControls();motion()};
   b.onpointerup=releaseDirection;
-  b.onpointercancel=b.onlostpointercapture=()=>{if(held)stop()};
+  b.onpointercancel=b.onlostpointercapture=()=>{if(held)releaseDirection()};
 }
 for(const [id,height] of [['carHeightHigh',1],['carHeightNormal',0],['carHeightLow',-1]]){
   $(id).onclick=()=>{if(!$(id).disabled)setPose({height})};
@@ -320,10 +337,15 @@ $('arm').onclick=async()=>{
   armPending=true;updateControls();
   try{
     const command={mode,ready:$('crawlReady').checked?'yes':''};
+    if(mode!=='wheels'){
+      const bytes=crypto.getRandomValues(new Uint8Array(16));
+      command.owner=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+      rememberOwner(command.owner);
+    }
     if(mode==='crawl')command.gait=$('crawlGait').value;
     const r=await request('/api/arm',command,mode==='car'?2000:1000);
-    if(myEpoch!==epoch){request('/api/stop',{},1000).catch(()=>{});return}
-    lease=r.lease;seq=0;render(r);
+    if(myEpoch!==epoch)return
+    rememberOwner(r.lease);seq=0;render(r);
   }catch(e){if(myEpoch===epoch)failed(e)}
   finally{
     armPending=false;updateControls();
@@ -349,10 +371,28 @@ for(const id of ['crawlForwardTrim','crawlBackwardTrim']){
   };
 }
 setInterval(motion,150);
-async function poll(){if(polling||busy||armed||armPending||document.hidden)return;polling=true;const myEpoch=epoch;try{const r=await request('/api/status',undefined,2000);if(myEpoch===epoch)render(r)}catch(e){if(myEpoch===epoch)failed(e)}finally{polling=false}}
+async function poll(){
+  if(polling||busy||armed||armPending||document.hidden)return;
+  polling=true;
+  const myEpoch=epoch;
+  try{
+    let r=await request('/api/status',undefined,2000);
+    if(myEpoch!==epoch)return;
+    if(lease&&r.armed&&r.mode!=='wheels'&&r.lease===lease){
+      seq=Math.max(seq,r.sequence||0);
+      r=await request('/api/drive',neutral(r),450);
+      if(myEpoch!==epoch)return;
+    }
+    render(r);
+  }catch(e){if(myEpoch===epoch)failed(e)}
+  finally{polling=false}
+}
 setInterval(poll,800);poll();
-window.addEventListener('blur',()=>{if(lease||armPending)stop('controller-blur')});
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&(lease||armPending))stop('controller-hidden')});
-window.addEventListener('pagehide',()=>{held=null;if(lease||armPending)navigator.sendBeacon('/api/stop',new URLSearchParams({source:'controller-pagehide'}))});
+window.addEventListener('blur',leaveControls);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)leaveControls()});
+window.addEventListener('pagehide',()=>{
+  if(legSession())leaveControls();
+  else if(lease||armPending)navigator.sendBeacon('/api/stop',new URLSearchParams({source:'controller-pagehide'}));
+});
 </script><script src="/camera.js" defer></script></body></html>
 )HTML";

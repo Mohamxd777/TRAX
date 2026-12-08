@@ -69,7 +69,8 @@ int legPrescale=0;
 int throttle=0, steer=0;
 uint32_t lastCommand=0,lastProbe=0,lastWiFiTry=0,lastLog=0,sequence=0;
 uint32_t lastServiceTry=0;
-String lease;
+String lease,resumeToken;
+bool linkPaused=false;
 IPAddress serviceIP;
 SemaphoreHandle_t motorMutex;
 struct MotorLock {
@@ -89,6 +90,7 @@ bool allOff() {
 #include "CalibrationAudit.h"
 void disarm() {
   MotorLock lock;
+  linkPaused=false;resumeToken="";
   armed=crawlArmed=crawlMoving=crawlParking=false; throttle=steer=0; lease=""; sequence=0;
   crawlStraightTrim=0;
   crawlHoldHeading=false;
@@ -215,7 +217,7 @@ const char* keepCarPoseAlive(const char* token) {
   MotorLock lock;
   const uint32_t now=millis();
   if (!armed || !carArmed || !pcaReady || updating || WiFi.status()!=WL_CONNECTED ||
-      throttle || steer || uint32_t(now-lastCommand)>=COMMAND_TIMEOUT_MS || lease!=token) return nullptr;
+      linkPaused || throttle || steer || uint32_t(now-lastCommand)>=COMMAND_TIMEOUT_MS || lease!=token) return nullptr;
   if (!poseChanging && !carDriveReady()) return nullptr;
   lastCommand=now;
   return poseChanging?"posing":"ready";
@@ -345,6 +347,18 @@ void wheelWrapTick(uint32_t elapsed) {
   calAudit.wrapSteps++;
   calAudit.wrapPulseUs=pulse;
 }
+void parkOnLinkLoss() {
+  MotorLock lock;
+  if (!armed || !(carArmed || crawlArmed)) { disarmBecause("link_lost");return; }
+  if (linkPaused) return;
+  linkPaused=true;
+  resumeToken=String(esp_random(),HEX)+String(esp_random(),HEX);
+  throttle=steer=0;
+  crawlHoldHeading=false;
+  crawlHeading.release();
+  carSteeringOffset=0;
+  if (carArmed && !poseChanging) applyDrive(0);
+}
 void safetyTick() {
   MotorLock lock;
   if(calibrationLease.length()) {
@@ -400,11 +414,10 @@ void safetyTick() {
       }
     }
   }
-  if (armed && (WiFi.status()!=WL_CONNECTED || updating ||
-                uint32_t(millis()-lastCommand)>=COMMAND_TIMEOUT_MS)) {
-    disarmBecause(updating?"ota_active":WiFi.status()!=WL_CONNECTED?"wifi_lost":"command_timeout");
-    Serial.println("Safety stop: command lease expired / link lost");
-  } else if (armed && poseChanging) {
+  if (armed && updating) disarmBecause("ota_active");
+  else if (armed && (WiFi.status()!=WL_CONNECTED || uint32_t(millis()-lastCommand)>=COMMAND_TIMEOUT_MS))
+    parkOnLinkLoss();
+  if (armed && poseChanging) {
     carTick(millis());
   } else if (armed && crawlArmed) {
     crawlTick(millis());
@@ -494,7 +507,7 @@ void reply() {
   wifi_ps_type_t ps=WIFI_PS_NONE;
   bool psKnown=esp_wifi_get_ps(&ps)==ESP_OK;
   const esp_reset_reason_t resetReason=esp_reset_reason();
-  json="{\"version\":86,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
+  json="{\"version\":87,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
     ",\"httpListening\":"+String(server.listening()?"true":"false")+
     ",\"uptimeMs\":"+String(millis())+",\"rssi\":"+String(WiFi.RSSI())+
     ",\"resetReason\":"+String(int(resetReason))+
@@ -520,8 +533,10 @@ void reply() {
     ",\"cameraServerError\":"+String(int(cameraServerResult))+
     ",\"headingReady\":"+String(crawlHeading.ready()?"true":"false")+
     ",\"headingActive\":"+String(crawlHeading.active()?"true":"false")+
-    ",\"ip\":\""+WiFi.localIP().toString()+"\",\"lease\":\""+lease+
-    "\",\"throttle\":"+String(throttle)+",\"steer\":"+String(steer)+"}"; }
+    ",\"ip\":\""+WiFi.localIP().toString()+"\",\"lease\":\""+lease+"\""+
+    ",\"linkPaused\":"+String(linkPaused?"true":"false")+",\"sequence\":"+String(sequence)+
+    ",\"resumeToken\":\""+resumeToken+"\""+
+    ",\"throttle\":"+String(throttle)+",\"steer\":"+String(steer)+"}"; }
   server.sendHeader("Cache-Control","no-store"); server.send(200,"application/json",json);
 }
 bool integerArg(const char* key,int &out,int low,int high) {
@@ -558,7 +573,8 @@ void setupRoutes() {
     else if (armed || calibrationLease.length()) result=409;
     else if (!pcaReady || updating || WiFi.status()!=WL_CONNECTED) result=503;
     else {
-    lease=String(esp_random(),HEX)+String(esp_random(),HEX);
+    const String owner=server.arg("owner");
+    lease=owner.length()==32 && strspn(owner.c_str(),"0123456789abcdef")==32 ? owner : String(esp_random(),HEX)+String(esp_random(),HEX);
     throttle=steer=0; sequence=0;lastCommand=millis();armed=true;
     crawlArmed=crawl;
     carArmed=car;
@@ -594,6 +610,8 @@ void setupRoutes() {
     { MotorLock lock;
     safetyTick();
     if (!armed || server.arg("lease")!=lease) result=403;
+    else if (server.arg("resumeToken")!=resumeToken ||
+             (linkPaused && (t || s || heightCommand || switchMode || changeGait))) result=409;
     else if (uint32_t(n)<=sequence) result=409;
     else if ((heightCommand||switchMode||changeGait)&&
              (poseChanging||carHeightChanging||throttle!=0||steer!=0||crawlMoving)) result=409;
@@ -601,7 +619,7 @@ void setupRoutes() {
              (switchMode&&(carArmed==(targetMode=="car")))||
              (changeGait&&!switchMode&&!crawlArmed)) result=409;
     else {
-    sequence=n;lastCommand=millis();
+    linkPaused=false;sequence=n;lastCommand=millis();
     if (switchMode) {
       if (carArmed && !applyDrive(0)) result=503;
       else {
@@ -652,9 +670,9 @@ void networkTick() {
   bool connected=WiFi.status()==WL_CONNECTED && uint32_t(WiFi.localIP())!=0;
   if (services && (!connected || WiFi.localIP()!=serviceIP || !server.listening())) {
     pauseCameraFeed();
-    disarmBecause("network_changed");server.stop();ArduinoOTA.end();services=false;
+    parkOnLinkLoss();server.stop();ArduinoOTA.end();services=false;
     stopCarPoseLink();
-    Serial.println("Network changed; HTTP/OTA stopped and motion disarmed");
+    Serial.println("Network changed; HTTP/OTA stopped and drive paused");
   }
   if (connected && !services && (!lastServiceTry || uint32_t(millis()-lastServiceTry)>=2000)) {
     lastServiceTry=millis();
@@ -684,7 +702,7 @@ void networkTick() {
   }
 }
 void setup() {
-  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v86");
+  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v87");
   motorMutex=xSemaphoreCreateRecursiveMutex();
   if (!motorMutex) {Serial.println("Fatal: safety mutex allocation failed");while(true)delay(1000);}
   Wire.begin(13,14,100000);Wire.setTimeOut(10);probeBus();
