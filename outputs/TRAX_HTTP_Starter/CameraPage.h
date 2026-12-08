@@ -58,9 +58,10 @@ const char CAMERA_JS[] PROGMEM = R"CAMERAJS(
   const image=view.getContext('2d',{willReadFrequently:true});
   const boxes=overlay.getContext('2d');
   const remote=document.documentElement?.hasAttribute('data-trax-gateway');
-  const cameraUrl=new URL(remote?'/frame.jpg':'/stream',window.location.href);
+  const cameraUrl=new URL('/frame.jpg',window.location.href);
   if(!remote)cameraUrl.port='81';
-  const frameTimeoutMs=remote?2200:4500,liveFrameMs=1100,expiredFrameMs=3500;
+  const control=remote?null:window.traxCameraLink;
+  const liveFrameMs=remote?1100:2400,expiredFrameMs=remote?3500:5000;
   const maxJpegBytes=128*1024;
   let open=false,session=0,timer,freshnessTimer,request,detector,detecting=false,detectorFailed=false;
   let lastFrameAt=null,pendingFrame,decoding=false;
@@ -158,68 +159,35 @@ const char CAMERA_JS[] PROGMEM = R"CAMERAJS(
     }
   }
   async function receiveCamera(current){
-    const abort=new AbortController();request=abort;
-    let timeout,next=remote?400:0;
-    function resetTimeout(){
-      clearTimeout(timeout);timeout=setTimeout(()=>abort.abort(),frameTimeoutMs);
+    const abort=new AbortController();
+    const budget=control?control.start(abort):2200;
+    if(!budget){
+      if(lastFrameAt===null)showVideoStatus('Waiting for controller…');
+      timer=setTimeout(()=>receiveCamera(current),300);
+      return;
     }
-    resetTimeout();
+    request=abort;
+    const timeout=setTimeout(()=>abort.abort(),budget);
+    let next=remote?400:1000;
     try{
       const response=await fetch(cameraUrl,{cache:'no-store',signal:abort.signal});
       if(current!==session)return;
       if(response.status===429){
-        next=remote?2000:250+Math.floor(Math.random()*150);
+        next=remote?2000:2500;
         if(lastFrameAt===null)showVideoStatus('Camera busy · retrying');
         return;
       }
       if(!response.ok)throw Error('Camera unavailable');
-      if(remote){
-        const jpeg=new Uint8Array(await response.arrayBuffer());
-        if(current!==session)return;
-        if(jpeg.length<4||jpeg.length>maxJpegBytes)throw Error('Invalid camera frame length');
-        pendingFrame={jpeg,receivedAt:performance.now()};
-        displayFrame(current);
-        return;
-      }
-      if(!response.body)throw Error('Camera unavailable');
-      const reader=response.body.getReader();
-      const header=new Uint8Array(4);
-      const size=new DataView(header.buffer);
-      let headerBytes=0,jpeg=null,jpegBytes=0,received=false;
-      for(;;){
-        const {done,value}=await reader.read();
-        if(current!==session)return;
-        if(done)break;
-        let newest=null;
-        for(let offset=0;offset<value.length;){
-          if(headerBytes<4){
-            const count=Math.min(4-headerBytes,value.length-offset);
-            header.set(value.subarray(offset,offset+count),headerBytes);
-            headerBytes+=count;offset+=count;
-            if(headerBytes<4)break;
-            const length=size.getUint32(0);
-            if(length<4||length>maxJpegBytes)throw Error('Invalid camera frame length');
-            jpeg=new Uint8Array(length);
-          }
-          const count=Math.min(jpeg.length-jpegBytes,value.length-offset);
-          jpeg.set(value.subarray(offset,offset+count),jpegBytes);
-          jpegBytes+=count;offset+=count;
-          if(jpegBytes===jpeg.length){
-            newest=jpeg;jpeg=null;headerBytes=jpegBytes=0;
-          }
-        }
-        if(newest){
-          received=true;resetTimeout();
-          pendingFrame={jpeg:newest,receivedAt:performance.now()};
-          displayFrame(current);
-        }
-      }
-      if(!received||headerBytes)throw Error('Incomplete camera stream');
+      const jpeg=new Uint8Array(await response.arrayBuffer());
+      if(current!==session)return;
+      if(jpeg.length<4||jpeg.length>maxJpegBytes)throw Error('Invalid camera frame length');
+      pendingFrame={jpeg,receivedAt:performance.now()};
+      displayFrame(current);
     }catch{
       if(current!==session)return;
-      updateVideoStatus();next=remote?2000:600;
+      updateVideoStatus();next=remote?2000:2500;
     }finally{
-      clearTimeout(timeout);abort.abort();
+      clearTimeout(timeout);abort.abort();control?.finish(abort);
       if(current===session){request=null;timer=setTimeout(()=>receiveCamera(current),next)}
     }
   }

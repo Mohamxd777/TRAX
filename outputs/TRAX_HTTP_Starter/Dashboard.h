@@ -105,7 +105,24 @@ const $=id=>document.getElementById(id),buttons=[...document.querySelectorAll('[
 let held=null,armed=false,online=false,lease='',seq=0,busy=false,polling=false,epoch=0,failures=0,armPending=false,status=null;
 let pendingPose=null;
 let carPoseSocket=null,carPoseLinkFailed=false,carPoseAckAt=0,carIdleAxle=0;
-async function request(path,data,timeout=450){const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),timeout);try{const r=await fetch(path,{method:data?'POST':'GET',body:data?new URLSearchParams(data):undefined,cache:'no-store',signal:abort.signal});const j=await r.json();if(!r.ok){const e=Error(j.error||`HTTP ${r.status}`);e.status=r.status;throw e}return j}finally{clearTimeout(timer)}}
+let cameraRead=null,pollAfterCamera=false;
+window.traxCameraLink={
+  start(abort){
+    if(!online||polling||busy||armPending||status?.poseChanging||cameraRead)return 0;
+    cameraRead=abort;
+    return armed||status?.armed?350:1400;
+  },
+  finish(abort){
+    if(cameraRead!==abort)return;
+    cameraRead=null;
+    if(pollAfterCamera){pollAfterCamera=false;poll()}
+  }
+};
+async function request(path,data,timeout=450){
+  if(data&&path!=='/api/drive'){pollAfterCamera=false;cameraRead?.abort()}
+  const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),timeout);
+  try{const r=await fetch(path,{method:data?'POST':'GET',body:data?new URLSearchParams(data):undefined,cache:'no-store',signal:abort.signal});const j=await r.json();if(!r.ok){const e=Error(j.error||`HTTP ${r.status}`);e.status=r.status;throw e}return j}finally{clearTimeout(timer)}
+}
 function updateControls(){
   const mode=$('mode').value,car=mode==='car',legs=mode!=='wheels',remoteArmed=online&&status?.armed;
   const calibrated=!!status?.calibrated;
@@ -174,7 +191,7 @@ function render(r){
   }
   updateControls();
 }
-function failed(e){const wasArmed=armed;held=null;pendingPose=null;armed=false;online=false;lease='';epoch++;closeCarPoseLink();if(!e.status)failures++;$('connection').textContent=e.status?'Connected · controls paused':failures>=3?'Disconnected':'Connection delayed · controls paused';updateControls();$('message').textContent=e.name==='AbortError'?'Waiting for TRAX to respond…':e.message;if(wasArmed)request('/api/stop',{},1000).catch(()=>{})}
+function failed(e){const wasArmed=armed;held=null;pendingPose=null;armed=false;online=false;lease='';epoch++;cameraRead?.abort();closeCarPoseLink();if(!e.status)failures++;$('connection').textContent=e.status?'Connected · controls paused':failures>=3?'Disconnected':'Connection delayed · controls paused';updateControls();$('message').textContent=e.name==='AbortError'?'Waiting for TRAX to respond…':e.message;if(wasArmed)request('/api/stop',{},1000).catch(()=>{})}
 async function stop(source='controller-stop'){
   held=null;pendingPose=null;lease='';armed=false;closeCarPoseLink();
   const myEpoch=++epoch;updateControls();
@@ -341,7 +358,7 @@ for(const id of ['crawlForwardTrim','crawlBackwardTrim']){
   };
 }
 setInterval(motion,150);
-async function poll(){if(polling||busy||armed||armPending||document.hidden)return;polling=true;const myEpoch=epoch;try{const r=await request('/api/status',undefined,2000);if(myEpoch===epoch)render(r)}catch(e){if(myEpoch===epoch)failed(e)}finally{polling=false}}
+async function poll(){if(polling||busy||armed||armPending||document.hidden)return;if(cameraRead){pollAfterCamera=true;return}polling=true;const myEpoch=epoch;try{const r=await request('/api/status',undefined,2000);if(myEpoch===epoch)render(r)}catch(e){if(myEpoch===epoch)failed(e)}finally{polling=false}}
 setInterval(poll,800);poll();
 window.addEventListener('blur',()=>{if(lease||armPending)stop('controller-blur')});
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&(lease||armPending))stop('controller-hidden')});
