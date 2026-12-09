@@ -247,8 +247,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const port = Number(process.env.TRAX_GATEWAY_PORT || (training ? 3081 : 3080));
   const siteOrigin = training ? `http://127.0.0.1:${port}` : process.env.TRAX_SITE_ORIGIN;
   const password = training ? randomBytes(12).toString('base64url') : process.env.TRAX_GATEWAY_PASSWORD;
+  const localAddress = training ? process.argv[4] : undefined;
+  if (localAddress && !isIPv4(localAddress)) throw new Error('Use the laptop Wi-Fi IPv4 address as the second training argument.');
   const server = createGateway({ siteOrigin, password, training,
-    robot: { main: { hostname, port: 80 }, camera: { hostname, port: 81 }, car: { hostname, port: 82 } } });
+    robot: { main: { hostname, port: 80, localAddress }, camera: { hostname, port: 81, localAddress },
+      car: { hostname, port: 82, localAddress } } });
   server.listen(port, '127.0.0.1', () => {
     console.log(`TRAX gateway listening on ${siteOrigin}`);
     if (training) console.log(`Local training password: ${password}`);

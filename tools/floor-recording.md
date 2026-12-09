@@ -8,6 +8,9 @@ On the same network as TRAX, open PowerShell in the repo and run:
 node gateway/gateway.mjs --training 10.222.170.206
 ```
 
+If Windows routes through another adapter, add the laptop's Wi-Fi IPv4 address
+after the robot IP. Run `ipconfig` to find the current address.
+
 Open http://127.0.0.1:3081 and sign in with the password printed in the terminal.
 Use this dashboard as the car controller. Stop and disarm from the mobile
 controller before switching, then close its camera preview and quit any
