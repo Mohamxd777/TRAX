@@ -16,7 +16,8 @@ Use this dashboard as the car controller. Stop and disarm from the mobile
 controller before switching, then close its camera preview and quit any
 standalone recorder so the training dashboard is the only camera client.
 
-Select **Show camera**, then **Start recording** at Room 405 beside the hydrant.
+Select **Show camera**, open **Camera tools**, then select **Start recording**
+at Room 405 beside the hydrant.
 The dashboard saves the JPEGs it is already previewing. Change the label and
 select **Apply label** when you reach another room, or label the intervening
 hallway as travel. Select **Pause** for breaks.

@@ -38,14 +38,18 @@ await once(fakeRobot, 'listening');
 const target = { hostname: '127.0.0.1', port: fakeRobot.address().port };
 const password = 'mock-only-password';
 const publicAddress = 'https://trax-test.example.com';
-const gateway = createGateway({ siteOrigin: publicAddress, password, robot: { main: target, camera: target, car: target } });
+const trainingOrigin = 'http://127.0.0.1';
+const options = { siteOrigin: publicAddress, password, robot: { main: target, camera: target, car: target } };
+const gateway = createGateway(options);
+const trainingGateway = createGateway({ ...options, siteOrigin: trainingOrigin, training: true });
 gateway.listen(0, '127.0.0.1');
-await once(gateway, 'listening');
+trainingGateway.listen(0, '127.0.0.1');
+await Promise.all([gateway, trainingGateway].map(server => once(server, 'listening')));
 
-function send(path, method = 'GET', headers = {}, form) {
+function send(path, method = 'GET', headers = {}, form, server = gateway) {
   return new Promise((resolve, reject) => {
     const body = form ? new URLSearchParams(form).toString() : undefined;
-    const req = request({ hostname: '127.0.0.1', port: gateway.address().port, path, method, headers: {
+    const req = request({ hostname: '127.0.0.1', port: server.address().port, path, method, headers: {
       host: 'trax-test.example.com', ...(body ? { 'content-type': 'application/x-www-form-urlencoded' } : {}), ...headers,
     } }, async res => {
       const chunks = [];
@@ -89,7 +93,16 @@ try {
   assert.match(setCookie, /^__Host-trax-site=/);
   assert.match(setCookie, /HttpOnly; SameSite=Strict; Secure/);
   const cookie = setCookie.split(';')[0];
-  assert.match((await send('/', 'GET', { cookie })).body.toString(), /data-trax-gateway/);
+  const dashboard = (await send('/', 'GET', { cookie })).body.toString();
+  assert.match(dashboard, /data-trax-gateway/);
+  assert.doesNotMatch(dashboard, /id="trainingForm"/);
+  const trainingHost = { host: new URL(trainingOrigin).host };
+  const trainingLogin = await send('/login', 'POST', { ...trainingHost, origin: trainingOrigin }, { password }, trainingGateway);
+  assert.equal(trainingLogin.status, 303);
+  const trainingCookie = trainingLogin.headers['set-cookie'][0].split(';')[0];
+  const trainingDashboard = (await send('/', 'GET', { ...trainingHost, cookie: trainingCookie }, undefined, trainingGateway)).body.toString();
+  assert.match(trainingDashboard, /<summary>Camera tools<\/summary>(?:(?!<\/details>)[\s\S])*id="trainingForm"/);
+  assert.match(trainingDashboard, /src="\/training\.js"/);
   assert.match((await send('/camera.js', 'GET', { cookie })).body.toString(), /data-trax-gateway/);
   assert.equal((await send('/api/stop', 'POST', { cookie, origin: 'https://another.example' }, { source: 'test' })).status, 403);
   const stop = await send('/api/stop', 'POST', { cookie, origin: publicAddress }, { source: 'test' });
@@ -112,5 +125,5 @@ try {
   assert.equal((await send('/api/status', 'GET', { cookie })).status, 401);
   console.log('PASS: password, secure session, same-origin control, video, WebSocket and logout');
 } finally {
-  await Promise.all([gateway, fakeRobot].map(server => new Promise(resolve => server.close(resolve))));
+  await Promise.all([gateway, trainingGateway, fakeRobot].map(server => new Promise(resolve => server.close(resolve))));
 }

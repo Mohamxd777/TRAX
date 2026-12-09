@@ -2,26 +2,41 @@
 const char PAGE[] PROGMEM = R"HTML(
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TRAX Control</title>
 <style>
-:root{color-scheme:dark;--bg:#101923;--panel:#182633;--line:#344758;--text:#edf4f8;--muted:#b7c9d6;--accent:#99ddfc;--button:#2c5771}
+:root{color-scheme:dark;--bg:#131817;--panel:#1c2422;--line:#3c4b45;--text:#edf4ed;--muted:#afc1b7;--accent:#bdeca0;--button:#2d3b35}
 *{box-sizing:border-box}[hidden]{display:none!important}
-body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
-main{max-width:600px;margin:auto;padding:clamp(14px,4vw,30px)}
-main:has(#cameraPanel:not([hidden])){max-width:960px}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif;accent-color:var(--accent)}
+main{max-width:1200px;margin:auto;padding:clamp(14px,4vw,36px)}
 header,.mode-row,.height-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-header{margin-bottom:12px}h1{font-size:1.6rem;margin:0;letter-spacing:.03em}
+header{padding-bottom:16px;border-bottom:1px solid var(--line)}
+header form{margin:0}
+header nav{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap;margin-inline-start:auto}
+header nav a{display:inline-flex;min-height:44px;align-items:center}
+.brand{display:flex;align-items:baseline;gap:10px}
+h1,h2,h3{line-height:1.2;letter-spacing:-.025em;margin:0}
+h1{font-size:1.85rem}h2{font-size:1.2rem}h3{font-size:1.45rem}
+.brand span{color:var(--muted);font-size:.9rem}
 a{color:var(--accent);text-underline-offset:.2em}
-section{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:clamp(12px,3vw,18px);margin:12px 0}
+.workspace{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin:16px 0;align-items:start}
+.workspace>*{min-width:0}
+.panel,.tools{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:clamp(12px,3vw,20px)}
+.panel+.panel{margin-top:12px}
+.panel h2{margin-bottom:14px}
 p{margin:9px 0;color:var(--muted)}#notice{color:var(--text)}
-button,select{font:inherit;min-height:44px;border-radius:9px}
-button{border:0;background:var(--button);color:var(--text);font-weight:650;touch-action:none;user-select:none;cursor:pointer}
-button:disabled{opacity:.45;cursor:default}button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+button,select{font:inherit;min-height:44px;border-radius:8px}
+button{border:1px solid var(--line);background:var(--button);color:var(--text);font-weight:650;padding:0 12px;cursor:pointer}
+button:hover:not(:disabled){border-color:var(--accent)}
+button:disabled{opacity:.52;cursor:default}
+:is(button,select,input,summary,a,h3):focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 select{padding:0 12px;background:var(--bg);color:var(--text);border:1px solid var(--line)}
-.wide{width:100%;margin-top:4px}.stop{background:#a83547}
+.wide{width:100%;margin-top:4px}
+#arm{background:var(--accent);color:#182318;border-color:transparent}
+.stop{background:#a82f40;border-color:#f2848e;color:#fff}
 #crawlGaitRow{margin-top:8px}
 .confirm{display:flex;align-items:flex-start;gap:9px}
 .confirm input{width:19px;height:19px;flex:none;margin:3px 0 0;accent-color:var(--accent)}
 .grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;text-align:center}
-.grid button{min-height:56px;padding:4px;font-size:clamp(.86rem,3.6vw,1rem)}
+.grid button{min-height:56px;padding:4px;font-size:.95rem;touch-action:none;user-select:none}
+.grid button:active:not(:disabled){background:#415b49}.grid .stop:active{background:#7c2430}
 .grid [data-dir=f]{grid-column:2;grid-row:1}.grid [data-dir=l]{grid-column:1;grid-row:2}
 .grid [data-dir=fl]{grid-column:1;grid-row:1}.grid [data-dir=fr]{grid-column:3;grid-row:1}
 .grid #stop{grid-column:2;grid-row:2}.grid [data-dir=r]{grid-column:3;grid-row:2}
@@ -30,28 +45,44 @@ select{padding:0 12px;background:var(--bg);color:var(--text);border:1px solid va
 #steeringRow{margin-bottom:12px}
 .steer-row{display:flex;align-items:center;gap:10px}.steer-row input{flex:1;min-width:0;min-height:34px;accent-color:var(--accent)}
 .steer-row button{padding:0 10px}
-#connection{color:var(--accent);font-weight:650;margin:0}
+#connection{color:var(--accent);font-weight:650;margin:12px 0 0}
 #message{color:#ffda9e;margin:8px 0}#message:empty{display:none}
-#motionHelp{margin:10px 0 0;text-align:center}
+#motionHelp{margin:10px 0 0;font-size:.92rem}
 #speedRow{margin-top:14px}#speed{width:100%;accent-color:var(--accent);min-height:30px}
-details{margin-top:10px;color:var(--muted)}summary{cursor:pointer}
+details{color:var(--muted)}
+summary{cursor:pointer;min-height:44px;align-content:center;color:var(--text);font-weight:650}
+.tools{margin-top:12px;padding-block:4px}
+.tools[open]{padding-bottom:14px}
 .trim-row{display:block;margin-top:10px}.trim-row input{display:block;width:100%;min-height:30px;accent-color:var(--accent)}
 .hardware{display:flex;gap:8px 16px;flex-wrap:wrap;font-size:.9rem;margin:6px 0}
 .camera-actions{display:flex;align-items:center;gap:10px 16px;flex-wrap:wrap;margin-bottom:12px}
 .camera-actions button{padding:0 12px}
-.drive-view{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start}
-.drive-inputs{flex:1 1 280px;min-width:0}.camera-panel{flex:1 1 310px;min-width:0}
+.drive-view{display:grid;gap:16px;align-items:start}
+.drive-inputs,.camera-panel{min-width:0}
 .camera-stage{position:relative;background:#080d11;overflow:hidden;border-radius:9px}
 .camera-stage canvas{width:100%;height:auto;display:block}
 #cameraOverlay{position:absolute;inset:0;pointer-events:none}
 .camera-caption{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:.9rem}
 #floorStatus{font-weight:650;color:var(--accent)}
+.recording{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+.recording h3{font-size:1rem;margin-bottom:10px}
+#trainingLabel{font:inherit;min-height:44px;max-width:100%;width:16em;padding:0 8px}
+@media(min-width:760px){
+  .workspace{grid-template-columns:minmax(245px,1fr) minmax(0,2.25fr)}
+  .drive-view:has(.camera-panel:not([hidden])){grid-template-columns:repeat(2,minmax(0,1fr))}
+}
 </style></head>
 <body><main>
-<header><h1>TRAX controller</h1><a href="/calibrate">Servo Setup</a></header>
+<header>
+<div class="brand"><h1>TRAX</h1><span>Robot controller</span></div>
+<nav aria-label="Dashboard"><a href="/calibrate">Servo Setup</a></nav>
+</header>
 <p id="connection" role="status">Connecting…</p>
 <p id="message" role="status"></p>
-<section aria-label="Drive setup">
+<div class="workspace">
+<div>
+<section class="panel" aria-labelledby="setupHeading">
+<h2 id="setupHeading">Drive setup</h2>
 <div class="mode-row"><label for="mode">Drive mode</label>
 <select id="mode"><option value="crawl" selected>Crawl</option><option value="car">Car</option><option value="wheels">Wheels only</option></select></div>
 <div id="crawlGaitRow" class="mode-row"><label for="crawlGait">Crawl gait</label>
@@ -61,12 +92,14 @@ details{margin-top:10px;color:var(--muted)}summary{cursor:pointer}
 <button id="arm" class="wide" disabled>ARM CRAWL</button>
 <button id="switchMode" class="wide" hidden disabled>Switch to Car</button>
 </section>
-<section id="carPanel" aria-label="Ride height" hidden>
+<section class="panel" id="carPanel" aria-label="Ride height" hidden>
 <div class="height-row"><strong>Ride height</strong><button id="carHeightHigh" disabled>High</button><button id="carHeightNormal" disabled>Normal</button><button id="carHeightLow" disabled>Low</button></div>
 </section>
-<section aria-label="Direction controls">
+</div>
+<section class="panel" aria-labelledby="driveHeading">
+<h2 id="driveHeading">Drive controls</h2>
 <div class="camera-actions"><button id="cameraToggle" type="button" aria-expanded="false" aria-controls="cameraPanel" disabled>Show camera</button>
-<a href="/floor-markers" target="_blank" rel="noopener">Print fourth-floor markers</a></div>
+</div>
 <div class="drive-view">
 <div id="cameraPanel" class="camera-panel" hidden>
 <div class="camera-stage"><canvas id="cameraView" width="320" height="240" aria-label="Robot camera"></canvas>
@@ -74,6 +107,16 @@ details{margin-top:10px;color:var(--muted)}summary{cursor:pointer}
 <p class="camera-caption"><span id="cameraStatus" role="status"></span><span id="floorStatus" role="status"></span></p>
 </div>
 <div class="drive-inputs">
+<div class="grid">
+<button data-dir="fl" aria-label="Forward left" disabled>Forward left</button>
+<button data-dir="f" aria-label="Forward" disabled>Forward</button>
+<button data-dir="fr" aria-label="Forward right" disabled>Forward right</button>
+<button data-dir="l" aria-label="Left" disabled>Left</button>
+<button id="stop" class="stop">STOP</button>
+<button data-dir="r" aria-label="Right" disabled>Right</button>
+<button data-dir="b" aria-label="Backward" disabled>Back</button>
+</div>
+<p id="motionHelp">Hold a direction to move. Release to stop.</p>
 <div id="steeringRow">
 <p><label for="steering">Steering angle · <strong id="steeringText">Centered</strong></label></p>
 <div class="steer-row"><input id="steering" type="range" min="-15" max="15" step="1" value="0" disabled>
@@ -81,24 +124,19 @@ details{margin-top:10px;color:var(--muted)}summary{cursor:pointer}
 </div>
 <p id="headingPanel"><label class="confirm"><input id="headingHold" type="checkbox" disabled>
 <span>Hold heading with MPU6050 <small id="headingStatus"></small></span></label></p>
-<div class="grid">
-<button data-dir="fl" aria-label="Forward left" disabled>↖ Forward left</button>
-<button data-dir="f" aria-label="Forward" disabled>▲ Forward</button>
-<button data-dir="fr" aria-label="Forward right" disabled>Forward right ↗</button>
-<button data-dir="l" aria-label="Left" disabled>◀ Left</button>
-<button id="stop" class="stop">STOP</button>
-<button data-dir="r" aria-label="Right" disabled>Right ▶</button>
-<button data-dir="b" aria-label="Backward" disabled>▼ Back</button>
-</div>
 <div id="speedRow"><label for="speed">Speed <strong id="speedText">50%</strong></label><input id="speed" type="range" min="5" max="40" value="20"></div>
-<p id="motionHelp">Hold a direction to move. Release to stop.</p>
 </div></div>
 </section>
-<details id="crawlTrimPanel"><summary>Crawl trim</summary>
+</div>
+<details class="tools" id="crawlTrimPanel"><summary>Crawl trim</summary>
 <label class="trim-row">Forward · <strong id="crawlForwardTrimValue"></strong><input id="crawlForwardTrim" type="range" min="-50" max="50" step="1" value="45" aria-label="Forward crawl trim"></label>
 <label class="trim-row">Backward · <strong id="crawlBackwardTrimValue"></strong><input id="crawlBackwardTrim" type="range" min="-30" max="30" step="1" value="6" aria-label="Backward crawl trim"></label>
 </details>
-<details><summary>Connection details</summary><div class="hardware"><span id="ip">IP —</span><span id="pca">PCA9685 —</span><span id="mpu">MPU6050 —</span><span id="cameraCheck">Camera —</span></div></details>
+<details class="tools"><summary>Camera tools</summary>
+<a href="/floor-markers" target="_blank" rel="noopener">Print fourth-floor markers</a>
+<!-- floor recording -->
+</details>
+<details class="tools"><summary>Connection details</summary><div class="hardware"><span id="ip">IP —</span><span id="pca">PCA9685 —</span><span id="mpu">MPU6050 —</span><span id="cameraCheck">Camera —</span><span id="carPulseCheck" hidden>Car is using tested pulses</span></div></details>
 </main>
 <script>
 const $=id=>document.getElementById(id),buttons=[...document.querySelectorAll('[data-dir]')];
@@ -177,7 +215,8 @@ function render(r){
     if(r.crawlGait)$('crawlGait').value=r.crawlGait;
   }
   const gait=r.mode==='crawl'&&r.crawlGait?' · '+r.crawlGait:'';
-  $('connection').textContent=r.armed?'Armed · '+r.mode+gait+(r.carTestedPulses?' · tested pulses':''):'Connected · disarmed';
+  $('connection').textContent=r.armed?'Armed · '+r.mode+gait:'Connected · disarmed';
+  $('carPulseCheck').hidden=!(r.armed&&r.carTestedPulses);
   $('ip').textContent='IP '+r.ip;$('pca').textContent='PCA9685 '+(r.pca?'ready':'missing');
   $('mpu').textContent='MPU6050 '+(r.mpu?'responding':'missing');
   const cameraError=r.cameraInitError||r.cameraServerError;
@@ -201,6 +240,7 @@ function failed(e){
   failures=unreachable?failures+1:0;
   $('connection').textContent=failures>=3?'Disconnected':unreachable?
     'Connection delayed · controls paused':e.status===401?'Sign-in required':'Connected · controls paused';
+  $('carPulseCheck').hidden=true;
   updateControls();
   $('message').textContent=e.name==='AbortError'?'Waiting for TRAX to respond…':e.message;
   if(wasArmed)request('/api/stop',{},1000).catch(()=>{});

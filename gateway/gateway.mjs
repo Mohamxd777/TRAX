@@ -22,11 +22,11 @@ const dashboard = asset('Dashboard.h', 'PAGE')
   .replace('<html lang="en">', '<html lang="en" data-trax-gateway>')
   .replace('</header>', '<form method="post" action="/logout"><button type="submit">Sign out</button></form></header>');
 const camera = asset('CameraPage.h', 'CAMERA_JS');
-const trainingPanel = `<section aria-label="Floor recording" style="margin:0 0 12px">
-<form id="trainingForm" class="camera-actions" style="margin-bottom:4px">
+const trainingPanel = `<section class="recording" aria-labelledby="recordingHeading">
+<h3 id="recordingHeading">Floor recording</h3>
+<form id="trainingForm" class="camera-actions">
 <label for="trainingLabel">Room or waypoint</label>
-<input id="trainingLabel" required maxlength="160" value="405 | tile 0 | fire hydrant"
- style="font:inherit;min-height:44px;max-width:100%;width:16em">
+<input id="trainingLabel" required maxlength="160" value="405 | tile 0 | fire hydrant">
 <button id="trainingRecord">Start recording</button>
 <button id="trainingPause" type="button" disabled>Pause</button>
 <button id="trainingExport" type="button" disabled>Export recording</button>
@@ -170,7 +170,7 @@ export function createGateway({ siteOrigin, password, robot, training = false })
       if (request.method === 'GET') {
         if (path === '/') {
           const page = training ? dashboard
-            .replace('<div class="drive-view">', `${trainingPanel}<div class="drive-view">`)
+            .replace('<!-- floor recording -->', trainingPanel)
             .replace('</body>', '<script type="module" src="/training.js"></script></body>') : dashboard;
           return send(200, page, 'text/html; charset=utf-8');
         }

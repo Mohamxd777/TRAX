@@ -143,7 +143,7 @@ const flush=()=>new Promise(r=>setImmediate(r));
  assert.equal(calls.at(-1).opt.body.get('axle'),'0');
  dirs[3].onpointerup();await flush();
  assert.equal(calls.at(-1).opt.body.get('axle'),'0');
- assert.equal(el('connection').textContent,'Armed · car · tested pulses');
+ assert.equal(el('connection').textContent,'Armed · car');assert(!el('carPulseCheck').hidden);
  for(const [button,angle] of [[dirs[4],'-15'],[dirs[5],'15']]){
    button.onpointerdown({preventDefault(){},pointerId:1});await flush();
    assert.equal(calls.at(-1).opt.body.get('t'),'40');
@@ -194,7 +194,7 @@ const flush=()=>new Promise(r=>setImmediate(r));
    assert.equal(call.opt.body.get('t'),'0');assert.equal(call.opt.body.get('s'),'0');
  }
  assert.equal(Number(retry.opt.body.get('seq')),Number(firstPoseHeartbeat.opt.body.get('seq'))+1);
- assert.equal(el('connection').textContent,'Armed · car · tested pulses');
+ assert.equal(el('connection').textContent,'Armed · car');assert(!el('carPulseCheck').hidden);
  assert(dirs.every(d=>d.disabled));
  const failedPoseStart=calls.length;
  abortedDriveRequests=2;await vm.runInContext('motion()',context);await flush();
