@@ -74,6 +74,7 @@ details{margin-top:10px;color:var(--muted)}summary{cursor:pointer}
 <p class="camera-caption"><span id="cameraStatus" role="status"></span><span id="floorStatus" role="status"></span></p>
 </div>
 <div class="drive-inputs">
+<p id="irStatus">IR GPIO readings unavailable</p>
 <div id="steeringRow">
 <p><label for="steering">Steering angle · <strong id="steeringText">Centered</strong></label></p>
 <div class="steer-row"><input id="steering" type="range" min="-15" max="15" step="1" value="0" disabled>
@@ -124,6 +125,7 @@ function leaveControls(){
 let carPoseSocket=null,carPoseLinkFailed=false,carPoseAckAt=0,carIdleAxle=0;
 async function request(path,data,timeout=450){const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),timeout);try{const r=await fetch(path,{method:data?'POST':'GET',body:data?new URLSearchParams(data):undefined,cache:'no-store',signal:abort.signal});const j=await r.json();if(!r.ok){const e=Error(j.error||`HTTP ${r.status}`);e.status=r.status;throw e}return j}finally{clearTimeout(timer)}}
 function updateControls(){
+  if(!online)$('irStatus').textContent='IR GPIO readings unavailable';
   const mode=$('mode').value,car=mode==='car',legs=mode!=='wheels',remoteArmed=online&&status?.armed;
   const calibrated=!!status?.calibrated;
   const canDrive=armed&&!recovering&&!pendingPose&&!status?.poseChanging&&(!car||status?.carReady);
@@ -178,6 +180,8 @@ function render(r){
   $('connection').textContent=r.armed?'Armed · '+r.mode+gait+(r.carTestedPulses?' · tested pulses':''):'Connected · disarmed';
   $('ip').textContent='IP '+r.ip;$('pca').textContent='PCA9685 '+(r.pca?'ready':'missing');
   $('mpu').textContent='MPU6050 '+(r.mpu?'responding':'missing');
+  const irLevel=value=>value===0?'LOW':value===1?'HIGH':'unavailable';
+  $('irStatus').textContent=`IR GPIO 2: ${irLevel(r.irGpio2)} | GPIO 15: ${irLevel(r.irGpio15)} | GPIO 3: ${irLevel(r.irGpio3)}`;
   const cameraError=r.cameraInitError||r.cameraServerError;
   $('cameraCheck').textContent=r.cameraReady?'Camera ready':cameraError?
     `Camera ${r.cameraInitError?'sensor':'server'} error ${cameraError.toString(16).toUpperCase()}`:'Camera unavailable';

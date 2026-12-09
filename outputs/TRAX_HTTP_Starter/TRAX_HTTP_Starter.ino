@@ -10,6 +10,7 @@
 #include <esp_ota_ops.h>
 #include <esp_system.h>
 #include <esp_wifi.h>
+#include <driver/gpio.h>
 #include "Secrets.h"
 #include "Calibration.h"
 #include "Dashboard.h"
@@ -528,6 +529,9 @@ void reply() {
     ",\"calibrated\":"+String(wheelsCalibrated?"true":"false")+
     ",\"pca\":"+String(pcaReady?"true":"false")+
     ",\"mpu\":"+String(mpuPresent?"true":"false")+
+    ",\"irGpio2\":"+String(digitalRead(2))+
+    ",\"irGpio15\":"+String(digitalRead(15))+
+    ",\"irGpio3\":"+String(digitalRead(3))+
     ",\"cameraReady\":"+String(cameraFeedReady()?"true":"false")+
     ",\"cameraVerticalFlipApplied\":"+String(cameraVerticalFlipApplied?"true":"false")+
     ",\"cameraInitError\":"+String(int(cameraInitResult))+
@@ -704,6 +708,11 @@ void networkTick() {
 }
 void setup() {
   Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v90");
+  // Release UART0 RX before using GPIO3 as a sensor input.
+  gpio_reset_pin(GPIO_NUM_3);
+  pinMode(3, INPUT);
+  pinMode(2, INPUT);
+  pinMode(15, INPUT);
   motorMutex=xSemaphoreCreateRecursiveMutex();
   if (!motorMutex) {Serial.println("Fatal: safety mutex allocation failed");while(true)delay(1000);}
   Wire.begin(13,14,100000);Wire.setTimeOut(10);probeBus();
