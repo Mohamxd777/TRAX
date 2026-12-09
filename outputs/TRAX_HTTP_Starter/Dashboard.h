@@ -74,6 +74,7 @@ details{margin-top:10px;color:var(--muted)}summary{cursor:pointer}
 <p class="camera-caption"><span id="cameraStatus" role="status"></span><span id="floorStatus" role="status"></span></p>
 </div>
 <div class="drive-inputs">
+<p id="irStatus">IR GPIO readings unavailable</p>
 <div id="steeringRow">
 <p><label for="steering">Steering angle · <strong id="steeringText">Centered</strong></label></p>
 <div class="steer-row"><input id="steering" type="range" min="-15" max="15" step="1" value="0" disabled>
@@ -103,7 +104,24 @@ details{margin-top:10px;color:var(--muted)}summary{cursor:pointer}
 <script>
 const $=id=>document.getElementById(id),buttons=[...document.querySelectorAll('[data-dir]')];
 let held=null,armed=false,online=false,lease='',seq=0,busy=false,polling=false,epoch=0,failures=0,armPending=false,status=null;
-let pendingPose=null;
+let pendingPose=null,recovering=false;
+try{lease=sessionStorage.getItem('trax.owner')||''}catch{}
+function rememberOwner(value){
+  lease=value;
+  try{sessionStorage.setItem('trax.owner',value)}catch{}
+}
+function legSession(){return !!lease&&$('mode').value!=='wheels'}
+function neutral(r){return {lease,seq:++seq,t:0,s:0,resumeToken:r?.resumeToken||''}}
+function pauseController(){
+  epoch++;held=null;pendingPose=null;armed=false;online=false;closeCarPoseLink();
+  $('connection').textContent='Checking TRAX';updateControls();
+}
+function leaveControls(){
+  if(!lease&&!armPending)return;
+  if(!legSession()){stop();return}
+  pauseController();
+  navigator.sendBeacon('/api/drive',new URLSearchParams(neutral(status)));
+}
 let carPoseSocket=null,carPoseLinkFailed=false,carPoseAckAt=0,carIdleAxle=0;
 let cameraRead=null,pollAfterCamera=false;
 window.traxCameraLink={
@@ -124,14 +142,15 @@ async function request(path,data,timeout=450){
   try{const r=await fetch(path,{method:data?'POST':'GET',body:data?new URLSearchParams(data):undefined,cache:'no-store',signal:abort.signal});const j=await r.json();if(!r.ok){const e=Error(j.error||`HTTP ${r.status}`);e.status=r.status;throw e}return j}finally{clearTimeout(timer)}
 }
 function updateControls(){
+  if(!online)$('irStatus').textContent='IR GPIO readings unavailable';
   const mode=$('mode').value,car=mode==='car',legs=mode!=='wheels',remoteArmed=online&&status?.armed;
   const calibrated=!!status?.calibrated;
-  const canDrive=armed&&!pendingPose&&!status?.poseChanging&&(!car||status?.carReady);
+  const canDrive=armed&&!recovering&&!pendingPose&&!status?.poseChanging&&(!car||status?.carReady);
   const canSetPose=canDrive&&!held&&!status.throttle&&!status.steer&&!status.crawlSettling;
   $('carHeightHigh').disabled=$('carHeightNormal').disabled=$('carHeightLow').disabled=!car||!canSetPose;
   $('steeringRow').hidden=!legs;
   $('steering').disabled=$('steeringCenter').disabled=!legs||!canDrive;
-  $('mode').disabled=!!remoteArmed||armPending;
+  $('mode').disabled=!!remoteArmed||armPending||!!lease;
   $('crawlGaitRow').hidden=mode!=='crawl';
   $('crawlGait').disabled=armPending||(remoteArmed&&(!armed||!canSetPose));
   $('switchMode').hidden=!armed||!legs;
@@ -148,7 +167,9 @@ function updateControls(){
   $('speed').disabled=car;
   $('speedRow').hidden=car;
   $('crawlReady').disabled=!!remoteArmed||armPending;
-  if(online&&!status?.pca){
+  if(!online){
+    $('notice').textContent='Controls will be available when TRAX responds.';
+  }else if(!status?.pca){
     $('notice').textContent='PCA9685 unavailable. Check the connection before arming.';
   }else if(armed&&status?.poseChanging){
     $('notice').textContent=car?'Setting Car pose…':'Setting Crawl stance…';
@@ -178,6 +199,16 @@ function render(r){
   $('connection').textContent=r.armed?'Armed · '+r.mode+gait+(r.carTestedPulses?' · tested pulses':''):'Connected · disarmed';
   $('ip').textContent='IP '+r.ip;$('pca').textContent='PCA9685 '+(r.pca?'ready':'missing');
   $('mpu').textContent='MPU6050 '+(r.mpu?'responding':'missing');
+  const irLevel=value=>value===0?'LOW':value===1?'HIGH':'unavailable';
+  $('irStatus').textContent=`IR Front (GPIO 15): ${irLevel(r.irGpio15)} | Left (GPIO 3): ${irLevel(r.irGpio3)} | Right (GPIO 2): ${irLevel(r.irGpio2)}`;
+  const irStop={ir_front:'Front',ir_left:'Left',ir_right:'Right',ir_both_sides:'both side'}[r.lastCarStop];
+  if(irStop)$('irStatus').textContent+=' | Paused by '+irStop+' IR';
+  if(r.carLaneAssist)$('irStatus').textContent+=r.carLaneAssist>0?' | Lane assist: steering right':' | Lane assist: steering left';
+  if(r.irPaused){
+    held=null;pendingPose=null;carIdleAxle=0;
+    resetSteering();
+    closeCarPoseLink();
+  }
   const cameraError=r.cameraInitError||r.cameraServerError;
   $('cameraCheck').textContent=r.cameraReady?'Camera ready':cameraError?
     `Camera ${r.cameraInitError?'sensor':'server'} error ${cameraError.toString(16).toUpperCase()}`:'Camera unavailable';
@@ -185,15 +216,27 @@ function render(r){
     $('cameraToggle').disabled=!r.cameraReady;
     $('cameraToggle').textContent=r.cameraReady?'Show camera':'Camera unavailable';
   }
-  if(!armed){held=null;lease='';carIdleAxle=0;resetSteering()}
+  if(!armed){held=null;rememberOwner('');carIdleAxle=0;resetSteering()}
   if(!armed||r.mode!=='car'||r.throttle||r.steer||(!r.poseChanging&&!r.carReady)){
     closeCarPoseLink();carPoseLinkFailed=false;
   }
   updateControls();
 }
-function failed(e){const wasArmed=armed;held=null;pendingPose=null;armed=false;online=false;lease='';epoch++;cameraRead?.abort();closeCarPoseLink();if(!e.status)failures++;$('connection').textContent=e.status?'Connected · controls paused':failures>=3?'Disconnected':'Connection delayed · controls paused';updateControls();$('message').textContent=e.name==='AbortError'?'Waiting for TRAX to respond…':e.message;if(wasArmed)request('/api/stop',{},1000).catch(()=>{})}
+function failed(e){
+  pollAfterCamera=false;cameraRead?.abort();
+  const unreachable=!e.status||e.status===502||e.status===504;
+  failures=unreachable?failures+1:0;
+  if(legSession()){pauseController();return}
+  const wasArmed=armed;
+  held=null;pendingPose=null;armed=false;online=false;rememberOwner('');epoch++;
+  closeCarPoseLink();updateControls();
+  if(wasArmed)request('/api/stop',{},1000).catch(()=>{});
+  $('connection').textContent=failures>=3?'Disconnected':unreachable?
+    'Connection delayed · controls paused':e.status===401?'Sign-in required':'Connected · controls paused';
+  $('message').textContent=e.name==='AbortError'?'Waiting for TRAX to respond…':e.message;
+}
 async function stop(source='controller-stop'){
-  held=null;pendingPose=null;lease='';armed=false;closeCarPoseLink();
+  held=null;pendingPose=null;rememberOwner('');armed=false;closeCarPoseLink();
   const myEpoch=++epoch;updateControls();
   try{const r=await request('/api/stop',{source},1000);if(myEpoch===epoch)render(r)}
   catch(e){if(myEpoch===epoch)failed(e)}
@@ -229,28 +272,28 @@ function sendCarPoseHeartbeat(){
   }
   if(carPoseSocket.readyState!==WebSocket.OPEN)return false;
   if(performance.now()-carPoseAckAt>=450){
-    failed(Error('Car stance connection timed out'));
+    closeCarPoseLink();carPoseLinkFailed=true;
+    return false;
   }else if(!carPoseSocket.bufferedAmount){
     carPoseSocket.send(lease);
   }
   return true;
 }
 async function motion(){
-  if(!armed||document.hidden)return;
+  if(!armed||busy||document.hidden)return;
   const mode=$('mode').value,car=mode==='car';
   const myEpoch=epoch,v=car?40:Number($('speed').value),d=held,pose=pendingPose;
   const carPoseHeartbeat=car&&status?.poseChanging&&!d&&!pose;
   const carIdleHeartbeat=car&&status?.carReady&&!status.throttle&&!status.steer&&
     !d&&!pose&&Number($('steering').value)===carIdleAxle;
-  if((carPoseHeartbeat||carIdleHeartbeat)&&sendCarPoseHeartbeat())return;
-  if(busy)return;
+  if(!status?.irPaused&&(carPoseHeartbeat||carIdleHeartbeat)&&sendCarPoseHeartbeat())return;
   busy=true;
-  // The HTTP fallback can retry one neutral request within the firmware's watchdog.
-  const timeout=carPoseHeartbeat?180:450;
+  // The motor watchdog runs independently of the browser's reply timeout.
+  const timeout=d?550:1200;
   try{
     const curve=d==='fl'?-1:d==='fr'?1:0;
     const angle=Number($('steering').value);
-    const command={lease,seq:++seq,t:d==='f'||curve?v:d==='b'?-v:0,s:d==='r'?v:d==='l'?-v:0};
+    const command={lease,resumeToken:status?.resumeToken||'',seq:++seq,t:d==='f'||curve?v:d==='b'?-v:0,s:d==='r'?v:d==='l'?-v:0};
     if(car){
       command.axle=curve?curve*15:command.s?0:angle;
     }else if(curve)command.s=curve*Math.round(v/2);
@@ -267,10 +310,19 @@ async function motion(){
     let r;
     try{r=await request('/api/drive',command,timeout)}
     catch(e){
-      if(!carPoseHeartbeat||(e.name!=='AbortError'&&e.name!=='TypeError'))throw e;
-      if(myEpoch!==epoch||!armed||held||pendingPose||document.hidden)return;
-      if(carPoseSocket?.readyState===1||!status?.poseChanging)return;
-      r=await request('/api/drive',{...command,seq:++seq},timeout);
+      if(e.name!=='AbortError'&&e.name!=='TypeError')throw e;
+      if(myEpoch!==epoch||!armed||document.hidden)return;
+      held=null;pendingPose=null;recovering=true;
+      closeCarPoseLink();updateControls();
+      $('message').textContent='Confirming stop�';
+      const hold=neutral(status);
+      if(car)hold.axle=carIdleAxle;
+      r=await request('/api/drive',hold,1200);
+      if(myEpoch===epoch){
+        recovering=false;render(r);
+        if(armed)$('message').textContent='Stopped. Press a direction to drive.';
+      }
+      return;
     }
     if(myEpoch===epoch&&(!carPoseHeartbeat||status?.poseChanging||!r.poseChanging)){
       if(pose)pendingPose=null;
@@ -279,7 +331,7 @@ async function motion(){
     }
   }catch(e){if(myEpoch===epoch)failed(e)}
   finally{
-    busy=false;
+    recovering=false;busy=false;
     if(armed&&(myEpoch!==epoch||held!==d||pendingPose))motion();
   }
 }
@@ -291,7 +343,7 @@ function releaseDirection(){
 for(const b of buttons){
   b.onpointerdown=e=>{if(b.disabled||held)return;e.preventDefault();held=b.dataset.dir;b.setPointerCapture(e.pointerId);updateControls();motion()};
   b.onpointerup=releaseDirection;
-  b.onpointercancel=b.onlostpointercapture=()=>{if(held)stop()};
+  b.onpointercancel=b.onlostpointercapture=()=>{if(held)releaseDirection()};
 }
 for(const [id,height] of [['carHeightHigh',1],['carHeightNormal',0],['carHeightLow',-1]]){
   $(id).onclick=()=>{if(!$(id).disabled)setPose({height})};
@@ -329,10 +381,15 @@ $('arm').onclick=async()=>{
   armPending=true;updateControls();
   try{
     const command={mode,ready:$('crawlReady').checked?'yes':''};
+    if(mode!=='wheels'){
+      const bytes=crypto.getRandomValues(new Uint8Array(16));
+      command.owner=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+      rememberOwner(command.owner);
+    }
     if(mode==='crawl')command.gait=$('crawlGait').value;
     const r=await request('/api/arm',command,mode==='car'?2000:1000);
-    if(myEpoch!==epoch){request('/api/stop',{},1000).catch(()=>{});return}
-    lease=r.lease;seq=0;render(r);
+    if(myEpoch!==epoch)return
+    rememberOwner(r.lease);seq=0;render(r);
   }catch(e){if(myEpoch===epoch)failed(e)}
   finally{
     armPending=false;updateControls();
@@ -358,10 +415,35 @@ for(const id of ['crawlForwardTrim','crawlBackwardTrim']){
   };
 }
 setInterval(motion,150);
-async function poll(){if(polling||busy||armed||armPending||document.hidden)return;if(cameraRead){pollAfterCamera=true;return}polling=true;const myEpoch=epoch;try{const r=await request('/api/status',undefined,2000);if(myEpoch===epoch)render(r)}catch(e){if(myEpoch===epoch)failed(e)}finally{polling=false}}
+async function poll(){
+  if(polling||busy||armed||armPending||document.hidden)return;
+  if(cameraRead){pollAfterCamera=true;return}
+  polling=true;
+  const myEpoch=epoch;
+  try{
+    let r=await request('/api/status',undefined,2000);
+    if(myEpoch!==epoch)return;
+    if(lease&&r.armed&&r.mode!=='wheels'&&r.lease===lease){
+      seq=Math.max(seq,r.sequence||0);
+      r=await request('/api/drive',neutral(r),450);
+      if(myEpoch!==epoch)return;
+    }
+    render(r);
+  }catch(e){
+    if(myEpoch!==epoch)return;
+    if(!lease && !status?.armed && online && !e.status && failures===0){
+      failures=1;online=false;updateControls();
+      $('message').textContent='Checking controller status…';
+    }else failed(e);
+  }
+  finally{polling=false}
+}
 setInterval(poll,800);poll();
-window.addEventListener('blur',()=>{if(lease||armPending)stop('controller-blur')});
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&(lease||armPending))stop('controller-hidden')});
-window.addEventListener('pagehide',()=>{held=null;if(lease||armPending)navigator.sendBeacon('/api/stop',new URLSearchParams({source:'controller-pagehide'}))});
+window.addEventListener('blur',leaveControls);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)leaveControls();else poll()});
+window.addEventListener('pagehide',()=>{
+  if(legSession())leaveControls();
+  else if(lease||armPending)navigator.sendBeacon('/api/stop',new URLSearchParams({source:'controller-pagehide'}));
+});
 </script><script src="/camera.js" defer></script></body></html>
 )HTML";

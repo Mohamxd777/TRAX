@@ -6,7 +6,7 @@ source=(root/'outputs/TRAX_HTTP_Starter/TRAX_HTTP_Starter.ino').read_text(encodi
 car_yaw_base=next(line+'\n' for line in source.splitlines() if line.startswith('constexpr int CAR_YAW_BASE['))
 def function(name):
     import re
-    m=re.search(r'^(?:bool|void|const char\*) '+name+r'\([^\n]*\) \{',source,re.M)
+    m=re.search(r'^(?:bool|int|void|const char\*) '+name+r'\([^\n]*\) \{',source,re.M)
     start=m.start(); pos=source.index('{',start); level=1; end=pos+1
     while level:
         if source[end]=='{':level+=1
@@ -80,6 +80,7 @@ bool carArmed=false,carReady=false;
 bool poseChanging=false,carHeightChanging=false;
 bool carTestedPulses=false;
 const char* lastCarStop="none";
+bool irPaused=false;
 uint8_t lastCarStoppedJoint=0,lastCarStoppedStep=0;
 uint8_t carPoseStep=0;
 uint8_t carCenterChannel=0;
@@ -93,7 +94,10 @@ uint32_t carHeightAt=0;
 uint32_t crawlPoseAt=0;
 int crawlAngles[8]={};
 int legPrescale=0;
-int throttle=0,steer=0;uint32_t lastCommand=0,sequence=0;String lease;
+constexpr int LOW=0;
+int irLevel[16]={1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1};
+int digitalRead(int pin){return irLevel[pin];}
+int throttle=0,steer=0;uint32_t lastCommand=0,sequence=0;String lease,resumeToken;bool linkPaused=false;bool applyDrive(int);
 constexpr int HTTP_GET=0,HTTP_POST=1,HEX=16; const char* PAGE="dashboard";
 const char *CAMERA_JS="camera",*FLOOR_MARKERS_PAGE="markers",*FLOOR_MARKERS_JS="labels",*FLOOR_WORKER_JS="worker",*FLOOR_DETECTOR_VENDOR="detector";
 unsigned esp_random(){static unsigned i=100;return ++i;}
@@ -112,7 +116,39 @@ tests=r'''
 int main(){
  loadWheelCalibration();
  const auto ticksAt=[](int us){return (us*25+61)/122;};
- pcaReady=true;armed=false;throttle=20;assert(!applyDrive(0));assert(pwm.channels.empty());
+ pcaReady=true;
+ for(int pin : {15,3,2}) {
+   armed=carArmed=true;throttle=pin==15?20:0;steer=pin==3?-20:pin==2?20:0;
+   irLevel[pin]=LOW;
+   assert(pauseForIrObstacle()&&armed&&carArmed&&irPaused&&throttle==0&&steer==0);
+   assert(std::string(lastCarStop)==(pin==15?"ir_front":pin==3?"ir_left":"ir_right"));
+   irLevel[pin]=1;
+   assert(!pauseForIrObstacle()&&armed&&irPaused);
+   disarm();
+ }
+ armed=carArmed=true;throttle=-20;irLevel[2]=LOW;
+ assert(!pauseForIrObstacle()&&armed&&throttle==-20);
+ irLevel[2]=1;disarm();
+ armed=carArmed=carReady=true;
+ throttle=20;carSteeringOffset=4;
+ irLevel[3]=LOW;
+ assert(carLaneAssist()==8&&!pauseForIrObstacle()&&throttle==20);
+ carSteeringTick(CAR_STEERING_STEP_MS);
+ assert(carYaw[0]==CAR_YAW_BASE[0]+8);
+ irLevel[3]=1;irLevel[2]=LOW;
+ assert(carLaneAssist()==-8&&!pauseForIrObstacle()&&throttle==20);
+ carSteeringTick(2*CAR_STEERING_STEP_MS);
+ assert(carYaw[1]==CAR_YAW_BASE[1]+8);
+ irLevel[2]=1;
+ assert(carLaneAssist()==0&&carSteeringOffset==4);
+ carSteeringTick(3*CAR_STEERING_STEP_MS);
+ assert(carYaw[2]==CAR_YAW_BASE[2]-4);
+ irLevel[3]=irLevel[2]=LOW;
+ assert(carLaneAssist()==0&&pauseForIrObstacle()&&irPaused&&throttle==0);
+ assert(std::string(lastCarStop)=="ir_both_sides");
+ irLevel[3]=irLevel[2]=1;disarm();
+ pwm.channels.clear();pwm.ticks.clear();
+ armed=false;throttle=20;assert(!applyDrive(0));assert(pwm.channels.empty());
  armed=true;lease="old";lastCommand=100;now=699;safetyTick();assert(armed);
  now=700;safetyTick();assert(!armed&&lease.empty()&&throttle==0&&Wire.off>0);
  armed=true;lastCommand=UINT32_MAX-100;now=499;safetyTick();assert(!armed);
@@ -291,9 +327,11 @@ int main(){
  assert(std::any_of(pwm.ticks.end()-8,pwm.ticks.end()-4,[](int tick){return tick!=307;}));
  for(int ch:pwm.channels)assert(ch>=0&&ch<8);
  for(int ch=8;ch<12;ch++)assert(readPCAWord(0x08+4*ch)==4096);
- now=lastCommand+COMMAND_TIMEOUT_MS;safetyTick();assert(!armed&&!crawlArmed&&lease.empty());
- server.args["seq"]="2";server.call("/api/drive");assert(server.code==403);
- for(int ch=0;ch<16;ch++)assert(readPCAWord(0x08+4*ch)==4096);
+ now=lastCommand+COMMAND_TIMEOUT_MS;safetyTick();assert(armed&&crawlArmed&&linkPaused&&throttle==0&&steer==0);
+ server.args["seq"]="2";server.call("/api/drive");assert(server.code==409);
+ server.args["resumeToken"]=resumeToken;server.call("/api/drive");assert(server.code==409);
+ server.args["t"]="0";server.args["s"]="0";server.call("/api/drive");assert(server.code==200&&!linkPaused);
+ server.call("/api/stop");assert(!armed);
  server.args={{"mode","crawl"},{"ready","yes"}};server.call("/api/arm");assert(server.code==200);
  server.args={{"t","-20"},{"s","0"},{"seq","1"},{"lease",lease}};server.call("/api/drive");
  assert(server.code==200&&crawlStraightTrim==CRAWL_BACKWARD_TRIM);
@@ -448,9 +486,17 @@ int main(){
  assert(std::strcmp(keepCarPoseAlive(lease.c_str()),"posing")==0&&lastCommand==now);
  assert(throttle==0&&steer==0&&pwm.channels.size()==poseWrites);
  now=lastCommand+COMMAND_TIMEOUT_MS;safetyTick();
- assert(!armed&&!carReady&&pwm.channels.size()==poseWrites);
- assert(std::strcmp(lastCarStop,"command_timeout")==0&&lastCarStoppedJoint==1);
- assert(!keepCarPoseAlive("unrelated-lease"));
+ assert(armed&&linkPaused&&poseChanging);
+ WiFi.connection=0;
+ for(int step=0;step<50&&!carReady;step++){now+=1000;safetyTick();}
+ assert(armed&&carReady&&throttle==0&&steer==0);
+ WiFi.connection=3;
+ server.args={{"t","0"},{"s","0"},{"seq","1"},{"lease",lease},{"resumeToken",resumeToken}};
+ server.call("/api/drive");assert(server.code==200&&!linkPaused);
+ server.args["t"]="20";server.args["seq"]="2";server.call("/api/drive");assert(server.code==200&&throttle==20);
+ now+=600;safetyTick();assert(armed&&carReady&&linkPaused&&throttle==0);
+ for(int i=0;i<4;i++)assert(readPCAWord(0x08+4*WHEEL_CH[i])==4096);
+ server.call("/api/stop");assert(!armed);
  server.args={{"mode","crawl"},{"ready","yes"}};server.call("/api/arm");assert(server.code==200);
  const String switchLease=lease;
  server.args={{"t","20"},{"s","0"},{"seq","1"},{"lease",switchLease}};
@@ -803,7 +849,7 @@ import re
 routes=re.sub(r'String\((calAudit\.(?:channel|pulseUs|expectedOffTicks|startOn|startOff|mode1|mode2|prescale|secondPulseUs|secondExpectedOff|secondReadbackOff|sweepMinReachedUs|sweepMaxReachedUs|sweepTravelMs|wrapSteps|wrapPulseUs))\)',r'std::to_string(\1)',routes)
 for name in ['channel','duration','lowDeg','highDeg','sessionAge','currentOn','currentOff','liveMode1','liveMode2','CAL_PULSE_MS','carPulses.forward[i]','carPulses.backward[i]']:
     routes=routes.replace('String('+name+')','std::to_string('+name+')')
-funcs='\n'.join(function(n) for n in ['responds','allOff','disarm','disarmBecause','writeLegAngle','prepareLegPose','writeCrawlPose','startCrawl','crawlTick','startCar','writeCarLiftAngle','writeCarLift','carDriveReady','keepCarPoseAlive','carHeightTick','carSteeringTick','carTick','legSweepTick','wheelWrapTick','safetyTick','probeBus','applyDrive','integerArg'])+routes+function('setupRoutes')
+funcs='\n'.join(function(n) for n in ['responds','allOff','disarm','disarmBecause','writeLegAngle','prepareLegPose','writeCrawlPose','startCrawl','crawlTick','startCar','writeCarLiftAngle','writeCarLift','carDriveReady','keepCarPoseAlive','carHeightTick','carLaneAssist','carSteeringTick','carTick','legSweepTick','wheelWrapTick','parkOnLinkLoss','pauseForIrObstacle','safetyTick','probeBus','applyDrive','integerArg'])+routes+function('setupRoutes')
 funcs=funcs.replace('String(esp_random(),HEX)','std::to_string(esp_random())')
 work=root/'work'
 work.mkdir(exist_ok=True)
