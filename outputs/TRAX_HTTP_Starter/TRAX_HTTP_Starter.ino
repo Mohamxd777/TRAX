@@ -367,6 +367,7 @@ bool pauseForIrObstacle() {
   const char* reason=nullptr;
   if (throttle>0 && digitalRead(15)==LOW) reason="ir_front";
   else if ((steer<0 || carSteeringOffset<0) && digitalRead(3)==LOW) reason="ir_left";
+  else if ((steer>0 || carSteeringOffset>0) && digitalRead(2)==LOW) reason="ir_right";
   if (!reason) return false;
   irPaused=true;
   lastCarStop=reason;

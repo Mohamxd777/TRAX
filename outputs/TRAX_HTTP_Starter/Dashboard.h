@@ -182,8 +182,8 @@ function render(r){
   $('ip').textContent='IP '+r.ip;$('pca').textContent='PCA9685 '+(r.pca?'ready':'missing');
   $('mpu').textContent='MPU6050 '+(r.mpu?'responding':'missing');
   const irLevel=value=>value===0?'LOW':value===1?'HIGH':'unavailable';
-  $('irStatus').textContent=`IR Front (GPIO 15): ${irLevel(r.irGpio15)} | Left (GPIO 3): ${irLevel(r.irGpio3)} | Unassigned (GPIO 2): ${irLevel(r.irGpio2)}`;
-  const irStop={ir_front:'Front',ir_left:'Left'}[r.lastCarStop];
+  $('irStatus').textContent=`IR Front (GPIO 15): ${irLevel(r.irGpio15)} | Left (GPIO 3): ${irLevel(r.irGpio3)} | Right (GPIO 2): ${irLevel(r.irGpio2)}`;
+  const irStop={ir_front:'Front',ir_left:'Left',ir_right:'Right'}[r.lastCarStop];
   if(irStop)$('irStatus').textContent+=' | Paused by '+irStop+' IR';
   if(r.irPaused){
     held=null;pendingPose=null;carIdleAxle=0;

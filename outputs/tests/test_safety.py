@@ -117,10 +117,11 @@ int main(){
  loadWheelCalibration();
  const auto ticksAt=[](int us){return (us*25+61)/122;};
  pcaReady=true;
- for(int pin : {15,3}) {
-   armed=carArmed=true;throttle=pin==15?20:0;steer=pin==3?-20:0;
+ for(int pin : {15,3,2}) {
+   armed=carArmed=true;throttle=pin==15?20:0;steer=pin==3?-20:pin==2?20:0;
    irLevel[pin]=LOW;
    assert(pauseForIrObstacle()&&armed&&carArmed&&irPaused&&throttle==0&&steer==0);
+   assert(std::string(lastCarStop)==(pin==15?"ir_front":pin==3?"ir_left":"ir_right"));
    irLevel[pin]=1;
    assert(!pauseForIrObstacle()&&armed&&irPaused);
    disarm();
