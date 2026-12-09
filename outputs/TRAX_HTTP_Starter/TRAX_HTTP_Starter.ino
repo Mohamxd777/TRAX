@@ -11,6 +11,7 @@
 #include <esp_system.h>
 #include <esp_wifi.h>
 #include "Secrets.h"
+#include "UndersideIr.h"
 #include "Calibration.h"
 #include "Dashboard.h"
 #include "WheelCalibration.h"
@@ -514,6 +515,8 @@ void reply() {
     ",\"calibrated\":"+String(wheelsCalibrated?"true":"false")+
     ",\"pca\":"+String(pcaReady?"true":"false")+
     ",\"mpu\":"+String(mpuPresent?"true":"false")+
+    ",\"irLeft\":"+String(irDetectionJson(TRAX_IR_LEFT_PIN))+
+    ",\"irRight\":"+String(irDetectionJson(TRAX_IR_RIGHT_PIN))+
     ",\"cameraReady\":"+String(cameraFeedReady()?"true":"false")+
     ",\"cameraVerticalFlipApplied\":"+String(cameraVerticalFlipApplied?"true":"false")+
     ",\"cameraHorizontalFlipApplied\":"+String(cameraHorizontalFlipApplied?"true":"false")+
@@ -685,6 +688,8 @@ void networkTick() {
   }
 }
 void setup() {
+  if (TRAX_IR_LEFT_PIN >= 0) pinMode(TRAX_IR_LEFT_PIN, INPUT);
+  if (TRAX_IR_RIGHT_PIN >= 0) pinMode(TRAX_IR_RIGHT_PIN, INPUT);
   Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v84");
   motorMutex=xSemaphoreCreateRecursiveMutex();
   if (!motorMutex) {Serial.println("Fatal: safety mutex allocation failed");while(true)delay(1000);}

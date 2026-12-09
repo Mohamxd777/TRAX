@@ -72,6 +72,14 @@ Hold **Left** or **Right** to pivot with the wheels. The leg rotators center bef
 
 The upstream project’s [AGPL-3.0 license](LICENSES/CyberCrawlerMPY-AGPL-3.0.txt) is included for reference.
 
+## Underside IR sensors
+
+The controller displays the left and right digital IR readings. Confirm each module's digital output pin and active level on the car before enabling it. This build accepts GPIO 2, 12, or 15. These pins affect boot, so verify the wiring permits normal startup and that the output signal is 3.3 V compatible.
+
+In your local `Secrets.h`, define `TRAX_IR_LEFT_PIN` and `TRAX_IR_RIGHT_PIN` with the verified ESP32 GPIO numbers. Use `-1` or omit a definition for an unused input. The default is active-low. Set `#define TRAX_IR_ACTIVE_LOW false` for active-high modules.
+
+With the car disarmed, move a target under each sensor and check that the corresponding dashboard reading changes. The status API reports `irLeft` and `irRight` as booleans, or `null` for an unconfigured input. These readings leave steering and motor control manual.
+
 ## Camera and fourth-floor landmarks
 
 Open **Show camera** on the TRAX controller. It shows a JPEG feed next to the drive buttons, normally at 320×240. For sensors that only provide raw frames, TRAX converts them to JPEG and can fall back to 160×120. The camera uses port 81 on the same ESP32, with one outstanding frame per browser. The drive controls and OTA keep their original ports. Camera initialization failure leaves the drive controller available.
