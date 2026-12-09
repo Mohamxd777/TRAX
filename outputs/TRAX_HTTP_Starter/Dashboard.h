@@ -191,7 +191,21 @@ function render(r){
   }
   updateControls();
 }
-function failed(e){if(legSession()){if((!e?.status||e.status===409)&&++failures<4)return;pauseController();return}const wasArmed=armed;held=null;pendingPose=null;armed=false;online=false;lease='';epoch++;closeCarPoseLink();if(!e.status)failures++;$('connection').textContent=e.status?'Connected · controls paused':failures>=4?'Disconnected':'Connection delayed · controls paused';updateControls();$('message').textContent=e.name==='AbortError'?'Waiting for TRAX to respond…':e.message;if(wasArmed)request('/api/stop',{},1000).catch(()=>{})}
+function failed(e){
+  if(legSession()){if((!e?.status||e.status===409)&&++failures<4)return;pauseController();return}
+  if(!e.status)failures++;
+  // Keep the UI usable through brief HTTP stalls. The firmware watchdog still
+  // stops motion if fresh commands genuinely stop arriving.
+  if(!e.status&&failures<4){
+    $('connection').textContent='Connection delayed · retrying';
+    $('message').textContent=e.name==='AbortError'?'Waiting for TRAX to respond…':e.message;
+    updateControls();return;
+  }
+  const wasArmed=armed;held=null;pendingPose=null;armed=false;online=false;lease='';epoch++;closeCarPoseLink();
+  $('connection').textContent=e.status?'Connected · controls paused':'Disconnected';
+  updateControls();$('message').textContent=e.name==='AbortError'?'Waiting for TRAX to respond…':e.message;
+  if(wasArmed)request('/api/stop',{},1000).catch(()=>{})
+}
 async function stop(source='controller-stop'){
   held=null;pendingPose=null;rememberOwner('');armed=false;closeCarPoseLink();
   const myEpoch=++epoch;updateControls();
