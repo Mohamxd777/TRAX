@@ -2,13 +2,15 @@
 const char PAGE[] PROGMEM = R"HTML(
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TRAX Control</title>
 <style>
-:root{color-scheme:dark;--bg:#131817;--panel:#1c2422;--line:#3c4b45;--text:#edf4ed;--muted:#afc1b7;--accent:#bdeca0;--button:#2d3b35}
+:root{color-scheme:light;--bg:#eef4fc;--panel:#fff;--line:#becfe6;--text:#142b4d;--muted:#435c7b;--accent:#1955ad;--button:#e2edff;--navy:#103d82;--yellow:#ffdb4d}
 *{box-sizing:border-box}[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif;accent-color:var(--accent)}
 main{max-width:1200px;margin:auto;padding:clamp(14px,4vw,36px)}
 header,.mode-row,.height-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-header{padding-bottom:16px;border-bottom:1px solid var(--line)}
+header{background:var(--navy);color:#fff;padding:12px 16px;border-radius:12px}
 header form{margin:0}
+header a,header .brand span{color:#fff}
+header :is(a,button):focus-visible{outline-color:var(--yellow)}
 header nav{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap;margin-inline-start:auto}
 header nav a{display:inline-flex;min-height:44px;align-items:center}
 .brand{display:flex;align-items:baseline;gap:10px}
@@ -29,14 +31,14 @@ button:disabled{opacity:.52;cursor:default}
 :is(button,select,input,summary,a,h3):focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 select{padding:0 12px;background:var(--bg);color:var(--text);border:1px solid var(--line)}
 .wide{width:100%;margin-top:4px}
-#arm{background:var(--accent);color:#182318;border-color:transparent}
+#arm{background:var(--yellow);color:var(--text);border-color:#c29b15}
 .stop{background:#a82f40;border-color:#f2848e;color:#fff}
 #crawlGaitRow{margin-top:8px}
 .confirm{display:flex;align-items:flex-start;gap:9px}
 .confirm input{width:19px;height:19px;flex:none;margin:3px 0 0;accent-color:var(--accent)}
 .grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;text-align:center}
 .grid button{min-height:56px;padding:4px;font-size:.95rem;touch-action:none;user-select:none}
-.grid button:active:not(:disabled){background:#415b49}.grid .stop:active{background:#7c2430}
+.grid button:active:not(:disabled){background:#bed6fc}.grid button.stop:active{background:#7c2430}
 .grid [data-dir=f]{grid-column:2;grid-row:1}.grid [data-dir=l]{grid-column:1;grid-row:2}
 .grid [data-dir=fl]{grid-column:1;grid-row:1}.grid [data-dir=fr]{grid-column:3;grid-row:1}
 .grid #stop{grid-column:2;grid-row:2}.grid [data-dir=r]{grid-column:3;grid-row:2}
@@ -46,8 +48,8 @@ select{padding:0 12px;background:var(--bg);color:var(--text);border:1px solid va
 .steer-row{display:flex;align-items:center;gap:10px}.steer-row input{flex:1;min-width:0;min-height:34px;accent-color:var(--accent)}
 .steer-row button{padding:0 10px}
 #connection{color:var(--accent);font-weight:650;margin:12px 0 0}
-#message{color:#ffda9e;margin:8px 0}#message:empty{display:none}
-#irNotice{color:#ffda9e}
+#message,#irNotice{background:#fff2aa;color:#553d05;border-radius:8px;margin:8px 0;padding:8px 12px}
+#message:empty{display:none}
 #motionHelp{margin:10px 0 0;font-size:.92rem}
 #speedRow{margin-top:14px}#speed{width:100%;accent-color:var(--accent);min-height:30px}
 details{color:var(--muted)}
