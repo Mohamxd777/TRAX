@@ -20,6 +20,7 @@
 #include "CameraPage.h"
 #include "FloorDetectorVendor.h"
 #include "CalibrationPage.h"
+#include "RobotSensors.h"
 
 constexpr uint32_t COMMAND_TIMEOUT_MS = 600;
 constexpr uint32_t CRAWL_UPDATE_MS=30;
@@ -126,6 +127,10 @@ void disarmBecause(const char* reason) {
   if(wasActive)calAudit.endedBy=reason;
 }
 bool writeLegAngle(int channel,int angle) {
+  if(channel>=4&&channel<8 && (carArmed||crawlArmed)){
+    const int leg=channel-4;
+    angle=constrain(angle+(leg%2?-1:1)*sensors.trim[leg],LEG_LIFT_MIN_DEG,LEG_LIFT_MAX_DEG);
+  }
   const int us=legAnglePulseUs(angle);
   const int ticks=(us*25+(legPrescale+1)/2)/(legPrescale+1);
   if (pwm.setPWM(channel,0,ticks)!=0) {
@@ -372,6 +377,12 @@ void parkOnLinkLoss() {
 }
 void safetyTick() {
   MotorLock lock;
+  sensors.tick(millis(),crawlHeading.address(),armed&&(carArmed||crawlArmed)&&!poseChanging&&!carHeightChanging&&!throttle&&!steer&&!crawlMoving);
+  if(armed && sensors.blocks(throttle,steer)){
+    throttle=steer=0;
+    if(carArmed)applyDrive(0);
+  }
+
   if(calibrationLease.length()) {
     if(WiFi.status()!=WL_CONNECTED)disarmBecause("wifi_lost");
     else if(updating)disarmBecause("ota_active");
@@ -437,6 +448,13 @@ void safetyTick() {
   } else if (!armed && !updating && !calibrationLease.length()) {
     crawlHeading.calibrate(millis());
   }
+  static uint32_t levelAt=0;
+  if(armed && sensors.leveling && sensors.imuReady && !poseChanging&&!carHeightChanging&&!throttle&&!steer&&!crawlMoving&&millis()-levelAt>=200){
+    levelAt=millis();
+    for(int leg=0;leg<4&&armed;leg++)
+      writeLegAngle(leg+4,carArmed?LEG_CENTER_DEG+(leg%2?-1:1)*carLiftOffset:crawlStanceAngle(leg+4));
+  }
+
 }
 void probeBus() {
   MotorLock lock;
@@ -520,7 +538,7 @@ void reply() {
   wifi_ps_type_t ps=WIFI_PS_NONE;
   bool psKnown=esp_wifi_get_ps(&ps)==ESP_OK;
   const esp_reset_reason_t resetReason=esp_reset_reason();
-  json="{\"version\":91,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
+  json="{\"version\":92,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
     ",\"httpListening\":"+String(server.listening()?"true":"false")+
     ",\"uptimeMs\":"+String(millis())+",\"rssi\":"+String(WiFi.RSSI())+
     ",\"resetReason\":"+String(int(resetReason))+
@@ -560,8 +578,10 @@ bool integerArg(const char* key,int &out,int low,int high) {
   out=int(v); return true;
 }
 #include "CalibrationRoutes.h"
+#include "SensorRoutes.h"
 void setupRoutes() {
   setupCalibrationRoutes();
+  setupSensorRoutes();
   server.on("/",HTTP_GET,[]{server.sendHeader("Cache-Control","no-store");server.send_P(200,"text/html; charset=utf-8",PAGE);});
   server.on("/camera.js",HTTP_GET,[]{server.sendHeader("Cache-Control","no-cache");server.send_P(200,"text/javascript; charset=utf-8",CAMERA_JS);});
   server.on("/floor-markers",HTTP_GET,[]{server.sendHeader("Cache-Control","no-cache");server.send_P(200,"text/html; charset=utf-8",FLOOR_MARKERS_PAGE);});
@@ -632,6 +652,7 @@ void setupRoutes() {
              (switchMode&&(carArmed==(targetMode=="car")))||
              (changeGait&&!switchMode&&!crawlArmed)) result=409;
     else {
+    if(sensors.blocks(t,s)){t=s=0;}
     linkPaused=false;sequence=n;lastCommand=millis();
     if (switchMode) {
       if (carArmed && !applyDrive(0)) result=503;
@@ -715,11 +736,12 @@ void networkTick() {
   }
 }
 void setup() {
-  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v91");
+  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v92");
   motorMutex=xSemaphoreCreateRecursiveMutex();
   if (!motorMutex) {Serial.println("Fatal: safety mutex allocation failed");while(true)delay(1000);}
   Wire.begin(13,14,100000);Wire.setTimeOut(10);probeBus();
   loadWheelCalibration();
+  sensors.begin();
   // Separate watchdog task: slow HTTP clients must not delay a motor stop.
   if (xTaskCreate([](void*){for(;;){safetyTick();vTaskDelay(pdMS_TO_TICKS(10));}},
       "motorSafety",3072,nullptr,3,nullptr)!=pdPASS) {

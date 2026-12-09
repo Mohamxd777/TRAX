@@ -106,6 +106,13 @@ struct Server {std::map<std::string,std::function<void()>> routes;std::map<std::
  bool hasArg(const char*k){return args.count(k);}String arg(const char*k){return hasArg(k)?args.at(k):String{};}
  void call(const char*p,int method=HTTP_POST){auto k=std::to_string(method)+p;code=0;routes[routes.count(k)?k:"fallback"]();}
 } server;
+struct {
+ bool leveling=false,imuReady=false,blocked=false;
+ int trim[4]={};
+ void tick(uint32_t,uint8_t,bool){}
+ bool blocks(int t,int s){return blocked&&(t>0||s);}
+} sensors;
+void setupSensorRoutes(){}
 void reply(){server.code=200;}void error(int c,const char*){server.code=c;}
 '''
 tests=r'''

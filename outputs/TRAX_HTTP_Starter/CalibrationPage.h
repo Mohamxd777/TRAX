@@ -96,6 +96,7 @@ details[open]>summary{margin-bottom:10px}details.more{border-top:1px solid var(-
 <button id="legServoWrite" disabled>Repeat Arduino test on CH7</button>
 </details>
 </details>
+<details class="panel"><summary>IR sensors and MPU6050</summary><p><a href="/sensors">Open sensor setup</a></p></details>
 <script>
 const $=id=>document.getElementById(id),actions=['save','minus','plus','legJog','legCenter','legCenterAll','legSweep','legSweepAll','legSweepRear','legServoWrite','forwardTimedTest','wheelWrapTest','finderPrev','finderTest','finderNext','finderLow','finderMiddle','finderHigh'];
 const carCommands={carCalForward:'forward',carCalBack:'backward',carCalLeft:'left',carCalRight:'right',carCalSave:'save'};
