@@ -117,14 +117,17 @@ int main(){
  loadWheelCalibration();
  const auto ticksAt=[](int us){return (us*25+61)/122;};
  pcaReady=true;
- for(int pin : {15,2,3}) {
-   armed=carArmed=true;throttle=pin==15?20:pin==2?-20:0;steer=pin==3?-20:0;
+ for(int pin : {15,3}) {
+   armed=carArmed=true;throttle=pin==15?20:0;steer=pin==3?-20:0;
    irLevel[pin]=LOW;
    assert(pauseForIrObstacle()&&armed&&carArmed&&irPaused&&throttle==0&&steer==0);
    irLevel[pin]=1;
    assert(!pauseForIrObstacle()&&armed&&irPaused);
    disarm();
  }
+ armed=carArmed=true;throttle=-20;irLevel[2]=LOW;
+ assert(!pauseForIrObstacle()&&armed&&throttle==-20);
+ irLevel[2]=1;disarm();
  pwm.channels.clear();pwm.ticks.clear();
  armed=false;throttle=20;assert(!applyDrive(0));assert(pwm.channels.empty());
  armed=true;lease="old";lastCommand=100;now=699;safetyTick();assert(armed);
