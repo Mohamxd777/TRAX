@@ -11,13 +11,14 @@ assert(page.includes('<option value="single" selected>Single</option>'));
 el('crawlForwardTrim').value='45';el('crawlBackwardTrim').value='6';
 assert(!page.includes('id="carTestPulses"'),'Car uses its saved pulses without a profile checkbox');
 const dirs=['f','b','l','r','fl','fr'].map(el),calls=[],timeouts=[];
-let state={armed:false,mode:'none',calibrated:false,pca:true,mpu:false,ip:'192.0.2.10',lease:''},fail=false,latency=0,httpError=0,abortedDriveRequests=0;
+let state={armed:false,mode:'none',calibrated:false,pca:true,mpu:false,ip:'192.0.2.10',lease:''},fail=false,latency=0,httpError=0,statusError=0,abortedDriveRequests=0;
 const context={console,URL,URLSearchParams,AbortController,performance,setTimeout:(f,ms)=>{timeouts.push(ms);return setTimeout(f,ms)},clearTimeout,
  document:{getElementById:el,querySelectorAll:()=>dirs,addEventListener:(n,f)=>listeners[n]=f,hidden:false},
  window:{location:{href:'http://192.0.2.10/'},addEventListener:(n,f)=>listeners[n]=f},navigator:{sendBeacon:(p)=>calls.push({path:p,beacon:true})},
  setInterval:(fn)=>intervals.push(fn),fetch:async(path,opt)=>{calls.push({path,opt});if(fail)throw Error('offline');
    if(latency)await new Promise((resolve,reject)=>{const timer=setTimeout(resolve,latency);opt.signal.addEventListener('abort',()=>{clearTimeout(timer);const e=Error('aborted');e.name='AbortError';reject(e)},{once:true})});
    if(httpError&&path==='/api/drive')return {ok:false,status:httpError,json:async()=>({error:'lease expired'})};
+   if(statusError&&path==='/api/status')return {ok:false,status:statusError,json:async()=>({error:'TRAX is unreachable'})};
    if(abortedDriveRequests&&path==='/api/drive'){
      abortedDriveRequests--;
      const error=Error('aborted');error.name='AbortError';throw error;
@@ -169,6 +170,12 @@ const flush=()=>new Promise(r=>setImmediate(r));
  await vm.runInContext('poll()',context);assert.notEqual(el('connection').textContent,'Disconnected');
  await vm.runInContext('poll()',context);assert.equal(el('connection').textContent,'Disconnected');
  fail=false;state={...state,armed:false,lease:''};latency=700;await vm.runInContext('poll()',context);assert.equal(el('connection').textContent,'Connected · disarmed');assert.equal(el('message').textContent,'');latency=0;
+ statusError=502;
+ for(let i=0;i<3;i++)await vm.runInContext('poll()',context);
+ assert.equal(el('connection').textContent,'Disconnected');
+ assert(el('arm').disabled);
+ statusError=0;listeners.visibilitychange();await flush();
+ assert.equal(el('connection').textContent,'Connected · disarmed');
  await el('arm').onclick();httpError=403;await vm.runInContext('motion()',context);assert.equal(el('connection').textContent,'Connected · controls paused');assert(dirs.every(d=>d.disabled));httpError=0;
  const idleCalls=calls.length;listeners.blur();listeners.pagehide();assert.equal(calls.length,idleCalls);
  await vm.runInContext('poll()',context);assert(!el('arm').disabled);
@@ -222,6 +229,17 @@ const flush=()=>new Promise(r=>setImmediate(r));
  assert.equal(socket.readyState,3,'A steering or drive command uses the regular control path');
  dirs[0].onpointerup();await flush();
  assert.equal(calls.at(-1).opt.body.get('t'),'0');
+ await vm.runInContext('motion()',context);
+ socket.readyState=1;socket.onopen();
+ const stalledSocket=socket, beforeFallback=calls.length;
+ vm.runInContext('carPoseAckAt=performance.now()-400',context);
+ await vm.runInContext('motion()',context);
+ assert.equal(stalledSocket.readyState,3);
+ assert.equal(calls.length,beforeFallback+1);
+ assert.equal(calls.at(-1).path,'/api/drive');
+ assert.equal(calls.at(-1).opt.body.get('t'),'0');
+ assert.equal(calls.at(-1).opt.body.get('s'),'0');
+ assert(dirs.every(d=>!d.disabled));
  await el('stop').onclick();
  console.log('PASS: crawl and wheel controls, persistent Car pose link, safe HTTP fallback, pause and recovery');
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -47,7 +47,8 @@ int main(){
  now=20000;networkTick();assert(services&&server.starts==3);
  now=22000;WiFi.ip={3};armed=true;networkTick();assert(services&&serviceIP.v==3&&!armed&&server.starts==4);
  now=23000;WiFi.state=0;networkTick();assert(!services&&!server.live&&!cameraAccepting&&!carPoseLinkListening);
- now=30000;networkTick();assert(WiFi.retries==2);
+ now=36999;networkTick();assert(WiFi.retries==1);
+ now=37000;networkTick();assert(WiFi.retries==2);
  std::cout<<"PASS: network startup, bind failure retry, listener recovery, IP-change rebind and disconnect/reconnect pacing\n";
 }
 '''

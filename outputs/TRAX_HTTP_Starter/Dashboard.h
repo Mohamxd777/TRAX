@@ -148,7 +148,9 @@ function updateControls(){
   $('speed').disabled=car;
   $('speedRow').hidden=car;
   $('crawlReady').disabled=!!remoteArmed||armPending;
-  if(online&&!status?.pca){
+  if(!online){
+    $('notice').textContent='Controls will be available when TRAX responds.';
+  }else if(!status?.pca){
     $('notice').textContent='PCA9685 unavailable. Check the connection before arming.';
   }else if(armed&&status?.poseChanging){
     $('notice').textContent=car?'Setting Car pose…':'Setting Crawl stance…';
@@ -191,7 +193,18 @@ function render(r){
   }
   updateControls();
 }
-function failed(e){const wasArmed=armed;held=null;pendingPose=null;armed=false;online=false;lease='';epoch++;cameraRead?.abort();closeCarPoseLink();if(!e.status)failures++;$('connection').textContent=e.status?'Connected · controls paused':failures>=3?'Disconnected':'Connection delayed · controls paused';updateControls();$('message').textContent=e.name==='AbortError'?'Waiting for TRAX to respond…':e.message;if(wasArmed)request('/api/stop',{},1000).catch(()=>{})}
+function failed(e){
+  const wasArmed=armed;
+  held=null;pendingPose=null;armed=false;online=false;lease='';epoch++;
+  cameraRead?.abort();closeCarPoseLink();
+  const unreachable=!e.status||e.status===502||e.status===504;
+  failures=unreachable?failures+1:0;
+  $('connection').textContent=failures>=3?'Disconnected':unreachable?
+    'Connection delayed · controls paused':e.status===401?'Sign-in required':'Connected · controls paused';
+  updateControls();
+  $('message').textContent=e.name==='AbortError'?'Waiting for TRAX to respond…':e.message;
+  if(wasArmed)request('/api/stop',{},1000).catch(()=>{});
+}
 async function stop(source='controller-stop'){
   held=null;pendingPose=null;lease='';armed=false;closeCarPoseLink();
   const myEpoch=++epoch;updateControls();
@@ -228,8 +241,11 @@ function sendCarPoseHeartbeat(){
     };
   }
   if(carPoseSocket.readyState!==WebSocket.OPEN)return false;
-  if(performance.now()-carPoseAckAt>=450){
-    failed(Error('Car stance connection timed out'));
+  if(performance.now()-carPoseAckAt>=350){
+    // Fall back while there is still time for a neutral HTTP heartbeat.
+    carPoseLinkFailed=true;
+    closeCarPoseLink();
+    return false;
   }else if(!carPoseSocket.bufferedAmount){
     carPoseSocket.send(lease);
   }
@@ -361,7 +377,10 @@ setInterval(motion,150);
 async function poll(){if(polling||busy||armed||armPending||document.hidden)return;if(cameraRead){pollAfterCamera=true;return}polling=true;const myEpoch=epoch;try{const r=await request('/api/status',undefined,2000);if(myEpoch===epoch)render(r)}catch(e){if(myEpoch===epoch)failed(e)}finally{polling=false}}
 setInterval(poll,800);poll();
 window.addEventListener('blur',()=>{if(lease||armPending)stop('controller-blur')});
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&(lease||armPending))stop('controller-hidden')});
+document.addEventListener('visibilitychange',()=>{
+  if(!document.hidden)poll();
+  else if(lease||armPending)stop('controller-hidden');
+});
 window.addEventListener('pagehide',()=>{held=null;if(lease||armPending)navigator.sendBeacon('/api/stop',new URLSearchParams({source:'controller-pagehide'}))});
 </script><script src="/camera.js" defer></script></body></html>
 )HTML";

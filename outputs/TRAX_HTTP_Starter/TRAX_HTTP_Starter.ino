@@ -651,6 +651,8 @@ void setupRoutes() {
 }
 void networkTick() {
   bool connected=WiFi.status()==WL_CONNECTED && uint32_t(WiFi.localIP())!=0;
+  // Give automatic reconnection and DHCP a full retry interval after a drop.
+  if (connected) lastWiFiTry=millis();
   if (services && (!connected || WiFi.localIP()!=serviceIP || !server.listening())) {
     pauseCameraFeed();
     disarmBecause("network_changed");server.stop();ArduinoOTA.end();services=false;
