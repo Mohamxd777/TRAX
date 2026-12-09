@@ -101,7 +101,7 @@ try {
   assert.equal(trainingLogin.status, 303);
   const trainingCookie = trainingLogin.headers['set-cookie'][0].split(';')[0];
   const trainingDashboard = (await send('/', 'GET', { ...trainingHost, cookie: trainingCookie }, undefined, trainingGateway)).body.toString();
-  assert.match(trainingDashboard, /<summary>Camera tools<\/summary>(?:(?!<\/details>)[\s\S])*id="trainingForm"/);
+  assert.match(trainingDashboard, /id="trainingForm"[\s\S]*?<div class="drive-view">/);
   assert.match(trainingDashboard, /src="\/training\.js"/);
   assert.match((await send('/camera.js', 'GET', { cookie })).body.toString(), /data-trax-gateway/);
   assert.equal((await send('/api/stop', 'POST', { cookie, origin: 'https://another.example' }, { source: 'test' })).status, 403);

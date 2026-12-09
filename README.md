@@ -487,13 +487,13 @@ TRAX/
 
 #### 4. [`outputs/TRAX_HTTP_Starter/Dashboard.h`](outputs/TRAX_HTTP_Starter/Dashboard.h)
 **Role:** Embedded main web controller UI (`PAGE` in `PROGMEM`, served at `/`).
-- **UI Controls:** Drive setup and the drive pad sit side by side on desktop and stack on mobile. The dashboard supports Crawl, Car, and Wheels only, with their applicable gait, steering, heading hold, speed, and ride-height controls. Crawl trim, camera tools, and connection diagnostics are collapsible.
+- **UI Controls:** The dashboard supports Crawl, Car, and Wheels only, with their applicable gait, steering, heading hold, speed, and ride-height controls. Crawl trim and connection diagnostics are collapsible. Camera and marker printing are grouped above the drive controls.
 - **Client Runtime:**
   - The `150 ms` motion loop and `800 ms` idle status loop use reply timeouts of `550 ms` for a held direction, `1200 ms` for idle drive commands, and `2000 ms` for idle status.
-  - The Car pose WebSocket uses port `82` locally and same-origin WSS through the gateway. A closed socket or a `350 ms` acknowledgement gap falls back to a neutral HTTP heartbeat.
+  - The Car pose WebSocket uses port `82` locally and same-origin WSS through the gateway. A closed socket or a `450 ms` acknowledgement gap falls back to a neutral HTTP heartbeat.
   - Exposes `window.traxCameraLink` so local camera snapshots yield to control traffic (`350 ms` budget when armed, `1400 ms` when idle) and abort immediately on `STOP` or `ARM`.
   - Leaving the controls neutralizes leg modes and stops Wheels only. Recovery confirms a neutral command before accepting fresh direction input.
-  - Displays Car obstacle pauses and steering assistance next to the drive pad. Raw IR readings are under **Connection details**.
+  - Displays raw IR readings, Car obstacle pauses, and steering assistance next to the drive pad.
 
 #### 5. [`outputs/TRAX_HTTP_Starter/CrawlGait.h`](outputs/TRAX_HTTP_Starter/CrawlGait.h)
 **Lines:** `106` | **Role:** Quadruped gait generator (`CrawlPattern`, `CrawlGait`, `crawlStanceAngle()`).
