@@ -196,7 +196,7 @@ function failed(e){
   if(!e.status)failures++;
   // Keep the UI usable through brief HTTP stalls. The firmware watchdog still
   // stops motion if fresh commands genuinely stop arriving.
-  if(!e.status&&failures<4){
+  if(!e.status&&failures<3){
     $('connection').textContent='Connection delayed · retrying';
     $('message').textContent=e.name==='AbortError'?'Waiting for TRAX to respond…':e.message;
     updateControls();return;
