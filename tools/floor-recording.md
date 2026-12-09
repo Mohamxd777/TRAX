@@ -26,6 +26,21 @@ download a `.tar` containing the JPEGs and `frames.jsonl`. Keep that archive
 for analysis. Frames are held in the tab until exported. At the 64 MiB
 recording limit, export and reload before starting another recording.
 
+## Training firmware
+
+Keep the application binary from the firmware already on the car before
+uploading a training build. To generate a training sketch from that version:
+
+```powershell
+node tools/make-training-sketch.mjs ../TRAX-ir-v90/outputs/TRAX_HTTP_Starter
+```
+
+Build the generated `work/training-sketch/TRAX_HTTP_Starter` sketch with the
+original board and partition scheme. Check that the application binary fits
+the 1,310,720-byte OTA slot before uploading. Open the car's own dashboard from
+the phone on the hotspot to drive, label, and export. Keep the downloaded
+archive before restoring the original application binary through OTA.
+
 ## Standalone recorder
 
 On a laptop with Node.js 22 or later, join the robot's Wi-Fi network. From the
