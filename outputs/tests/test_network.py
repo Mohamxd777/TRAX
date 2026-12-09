@@ -31,10 +31,10 @@ void resumeCameraFeed(){cameraAccepting=true;}
 void pauseCameraFeed(){cameraAccepting=false;}
 bool carPoseLinkListening=false;
 void startCarPoseLink(){assert(!carPoseLinkListening);carPoseLinkListening=true;}
-void stopCarPoseLink(){assert(!armed);carPoseLinkListening=false;}
+void stopCarPoseLink(){carPoseLinkListening=false;}
 IP serviceIP;uint32_t lastServiceTry=0,lastWiFiTry=0,lastLog=0;int disarms=0;
 void disarm(){disarms++;armed=false;}
-void disarmBecause(const char*){disarm();}
+int parks=0; void parkOnLinkLoss(){parks++;}
 '''
 tests=r'''
 int main(){
@@ -43,9 +43,9 @@ int main(){
  now=16000;WiFi.state=3;WiFi.ip={2};server.succeed=false;networkTick();assert(!services&&server.starts==1&&ArduinoOTA.stops==1&&!cameraAccepting);
  now=17999;networkTick();assert(server.starts==1);
  now=18000;server.succeed=true;networkTick();assert(services&&server.live&&server.starts==2&&cameraAccepting&&carPoseLinkListening);
- now=19000;server.live=false;armed=true;networkTick();assert(!services&&!armed&&disarms==1&&!cameraAccepting&&!carPoseLinkListening);
+ now=19000;server.live=false;armed=true;networkTick();assert(!services&&armed&&parks==1&&!cameraAccepting&&!carPoseLinkListening);
  now=20000;networkTick();assert(services&&server.starts==3);
- now=22000;WiFi.ip={3};armed=true;networkTick();assert(services&&serviceIP.v==3&&!armed&&server.starts==4);
+ now=22000;WiFi.ip={3};armed=true;networkTick();assert(services&&serviceIP.v==3&&armed&&parks==2&&server.starts==4);
  now=23000;WiFi.state=0;networkTick();assert(!services&&!server.live&&!cameraAccepting&&!carPoseLinkListening);
  now=36999;networkTick();assert(WiFi.retries==1);
  now=37000;networkTick();assert(WiFi.retries==2);

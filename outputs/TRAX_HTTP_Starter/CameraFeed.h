@@ -14,7 +14,7 @@ httpd_handle_t cameraServer=nullptr;
 std::atomic<bool> cameraAccepting{false};
 esp_err_t cameraInitResult=ESP_ERR_INVALID_STATE;
 esp_err_t cameraServerResult=ESP_ERR_INVALID_STATE;
-bool cameraVerticalFlipApplied=false;
+constexpr bool cameraVerticalFlipApplied=false;
 bool cameraHorizontalFlipApplied=false;
 
 void initCamera() {
@@ -65,10 +65,8 @@ void initCamera() {
     Serial.printf("Camera init failed: 0x%x\n",unsigned(cameraInitResult));
     return;
   }
-  // Correct the orientation at capture so the preview and marker detector agree.
+  // Keep the current mounting's native vertical orientation and correct horizontal mirroring.
   sensor_t* sensor=esp_camera_sensor_get();
-  cameraVerticalFlipApplied=sensor&&sensor->set_vflip&&sensor->set_vflip(sensor,!sensor->status.vflip)==0;
-  if (!cameraVerticalFlipApplied) Serial.println("Camera vertical flip failed");
   cameraHorizontalFlipApplied=sensor&&sensor->set_hmirror&&sensor->set_hmirror(sensor,!sensor->status.hmirror)==0;
   if (!cameraHorizontalFlipApplied) Serial.println("Camera horizontal flip failed");
 }

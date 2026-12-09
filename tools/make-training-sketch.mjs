@@ -24,8 +24,12 @@ function insert(file, changes) {
 }
 
 cpSync(input, destination, { recursive: true });
+const dashboard = readFileSync(join(input, 'Dashboard.h'), 'utf8');
+const placement = '<!-- floor recording -->';
 insert('Dashboard.h', [
-  ['<div class="drive-view">', panel + '<div class="drive-view">'],
+  dashboard.includes(placement)
+    ? [placement, panel]
+    : ['<div class="drive-view">', panel + '<div class="drive-view">'],
   ['</body>', '<script type="module">\n' + script + '\n</script></body>'],
 ]);
 insert('CameraPage.h', [

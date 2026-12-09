@@ -486,13 +486,14 @@ TRAX/
 - **HTTP Routes & Network Lifecycle (`setupRoutes()`, `networkTick()`, `reply()`):** Serves all static assets and `/api/status`, `/api/arm`, `/api/drive`, `/api/stop`, `/api/disarm`. `networkTick()` binds HTTP + mDNS + OTA + camera + Car WebSocket once DHCP succeeds, retries bind failures every `2 s`, retries Wi-Fi reconnect every `15 s`, and tears down + disarms cleanly if the IP changes or connection drops.
 
 #### 4. [`outputs/TRAX_HTTP_Starter/Dashboard.h`](outputs/TRAX_HTTP_Starter/Dashboard.h)
-**Lines:** `386` | **Role:** Embedded main web controller UI (`PAGE` in `PROGMEM`, served at `/`).
-- **UI Controls:** Responsive dark theme expanding from `600 px` to `960 px` when the camera panel opens. Includes Drive Mode (`Crawl`, `Car`, `Wheels only`), Crawl Gait (`Single`, `Walk`, `Ripple`, `Trot`), leg clearance checkbox, `ARM` / `DISARM`, live `Switch to Car` / `Switch to Crawl`, Car ride height (`High`, `Normal`, `Low`), `-15°..+15°` steering slider + `Center`, MPU6050 `Hold heading` toggle, 6-direction pointer-captured drive pad + `STOP`, speed slider (`5..40`), collapsible Crawl trim sliders (persisted in `localStorage`), and collapsible hardware diagnostics (`IP`, `PCA9685`, `MPU6050`, `Camera`).
+**Role:** Embedded main web controller UI (`PAGE` in `PROGMEM`, served at `/`).
+- **UI Controls:** Drive setup and the drive pad sit side by side on desktop and stack on mobile. The dashboard supports Crawl, Car, and Wheels only, with their applicable gait, steering, heading hold, speed, and ride-height controls. Crawl trim, camera tools, and connection diagnostics are collapsible.
 - **Client Runtime:**
-  - `150 ms` `motion()` loop and `800 ms` idle `poll()` loop with `AbortController` timeouts (`450 ms` drive, `180 ms` HTTP fallback during Car pose, `2000 ms` idle status).
-  - Manages persistent WebSocket `/car-pose` on port `82` (or same-origin WSS when `data-trax-gateway` is present) during Car posing and idle stance, failing over cleanly to HTTP if closed.
+  - The `150 ms` motion loop and `800 ms` idle status loop use reply timeouts of `550 ms` for a held direction, `1200 ms` for idle drive commands, and `2000 ms` for idle status.
+  - The Car pose WebSocket uses port `82` locally and same-origin WSS through the gateway. A closed socket or a `350 ms` acknowledgement gap falls back to a neutral HTTP heartbeat.
   - Exposes `window.traxCameraLink` so local camera snapshots yield to control traffic (`350 ms` budget when armed, `1400 ms` when idle) and abort immediately on `STOP` or `ARM`.
-  - Automatically sends `/api/stop` on window `blur`, `visibilitychange` (hidden), `pagehide` (`navigator.sendBeacon`), or `onlostpointercapture`.
+  - Leaving the controls neutralizes leg modes and stops Wheels only. Recovery confirms a neutral command before accepting fresh direction input.
+  - Displays Car obstacle pauses and steering assistance next to the drive pad. Raw IR readings are under **Connection details**.
 
 #### 5. [`outputs/TRAX_HTTP_Starter/CrawlGait.h`](outputs/TRAX_HTTP_Starter/CrawlGait.h)
 **Lines:** `106` | **Role:** Quadruped gait generator (`CrawlPattern`, `CrawlGait`, `crawlStanceAngle()`).
