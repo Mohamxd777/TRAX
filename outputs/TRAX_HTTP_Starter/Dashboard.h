@@ -75,7 +75,6 @@ details{margin-top:10px;color:var(--muted)}summary{cursor:pointer}
 </div>
 <div class="drive-inputs">
 <p id="irStatus">IR GPIO readings unavailable</p>
-<p>Rear IR sensor: not installed</p>
 <div id="steeringRow">
 <p><label for="steering">Steering angle · <strong id="steeringText">Centered</strong></label></p>
 <div class="steer-row"><input id="steering" type="range" min="-15" max="15" step="1" value="0" disabled>
@@ -183,8 +182,9 @@ function render(r){
   $('mpu').textContent='MPU6050 '+(r.mpu?'responding':'missing');
   const irLevel=value=>value===0?'LOW':value===1?'HIGH':'unavailable';
   $('irStatus').textContent=`IR Front (GPIO 15): ${irLevel(r.irGpio15)} | Left (GPIO 3): ${irLevel(r.irGpio3)} | Right (GPIO 2): ${irLevel(r.irGpio2)}`;
-  const irStop={ir_front:'Front',ir_left:'Left',ir_right:'Right'}[r.lastCarStop];
+  const irStop={ir_front:'Front',ir_left:'Left',ir_right:'Right',ir_both_sides:'both side'}[r.lastCarStop];
   if(irStop)$('irStatus').textContent+=' | Paused by '+irStop+' IR';
+  if(r.carLaneAssist)$('irStatus').textContent+=r.carLaneAssist>0?' | Lane assist: steering right':' | Lane assist: steering left';
   if(r.irPaused){
     held=null;pendingPose=null;carIdleAxle=0;
     resetSteering();

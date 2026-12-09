@@ -6,7 +6,7 @@ source=(root/'outputs/TRAX_HTTP_Starter/TRAX_HTTP_Starter.ino').read_text(encodi
 car_yaw_base=next(line+'\n' for line in source.splitlines() if line.startswith('constexpr int CAR_YAW_BASE['))
 def function(name):
     import re
-    m=re.search(r'^(?:bool|void|const char\*) '+name+r'\([^\n]*\) \{',source,re.M)
+    m=re.search(r'^(?:bool|int|void|const char\*) '+name+r'\([^\n]*\) \{',source,re.M)
     start=m.start(); pos=source.index('{',start); level=1; end=pos+1
     while level:
         if source[end]=='{':level+=1
@@ -129,6 +129,24 @@ int main(){
  armed=carArmed=true;throttle=-20;irLevel[2]=LOW;
  assert(!pauseForIrObstacle()&&armed&&throttle==-20);
  irLevel[2]=1;disarm();
+ armed=carArmed=carReady=true;
+ throttle=20;carSteeringOffset=4;
+ irLevel[3]=LOW;
+ assert(carLaneAssist()==8&&!pauseForIrObstacle()&&throttle==20);
+ carSteeringTick(CAR_STEERING_STEP_MS);
+ assert(carYaw[0]==CAR_YAW_BASE[0]+8);
+ irLevel[3]=1;irLevel[2]=LOW;
+ assert(carLaneAssist()==-8&&!pauseForIrObstacle()&&throttle==20);
+ carSteeringTick(2*CAR_STEERING_STEP_MS);
+ assert(carYaw[1]==CAR_YAW_BASE[1]+8);
+ irLevel[2]=1;
+ assert(carLaneAssist()==0&&carSteeringOffset==4);
+ carSteeringTick(3*CAR_STEERING_STEP_MS);
+ assert(carYaw[2]==CAR_YAW_BASE[2]-4);
+ irLevel[3]=irLevel[2]=LOW;
+ assert(carLaneAssist()==0&&pauseForIrObstacle()&&irPaused&&throttle==0);
+ assert(std::string(lastCarStop)=="ir_both_sides");
+ irLevel[3]=irLevel[2]=1;disarm();
  pwm.channels.clear();pwm.ticks.clear();
  armed=false;throttle=20;assert(!applyDrive(0));assert(pwm.channels.empty());
  armed=true;lease="old";lastCommand=100;now=699;safetyTick();assert(armed);
@@ -831,7 +849,7 @@ import re
 routes=re.sub(r'String\((calAudit\.(?:channel|pulseUs|expectedOffTicks|startOn|startOff|mode1|mode2|prescale|secondPulseUs|secondExpectedOff|secondReadbackOff|sweepMinReachedUs|sweepMaxReachedUs|sweepTravelMs|wrapSteps|wrapPulseUs))\)',r'std::to_string(\1)',routes)
 for name in ['channel','duration','lowDeg','highDeg','sessionAge','currentOn','currentOff','liveMode1','liveMode2','CAL_PULSE_MS','carPulses.forward[i]','carPulses.backward[i]']:
     routes=routes.replace('String('+name+')','std::to_string('+name+')')
-funcs='\n'.join(function(n) for n in ['responds','allOff','disarm','disarmBecause','writeLegAngle','prepareLegPose','writeCrawlPose','startCrawl','crawlTick','startCar','writeCarLiftAngle','writeCarLift','carDriveReady','keepCarPoseAlive','carHeightTick','carSteeringTick','carTick','legSweepTick','wheelWrapTick','parkOnLinkLoss','pauseForIrObstacle','safetyTick','probeBus','applyDrive','integerArg'])+routes+function('setupRoutes')
+funcs='\n'.join(function(n) for n in ['responds','allOff','disarm','disarmBecause','writeLegAngle','prepareLegPose','writeCrawlPose','startCrawl','crawlTick','startCar','writeCarLiftAngle','writeCarLift','carDriveReady','keepCarPoseAlive','carHeightTick','carLaneAssist','carSteeringTick','carTick','legSweepTick','wheelWrapTick','parkOnLinkLoss','pauseForIrObstacle','safetyTick','probeBus','applyDrive','integerArg'])+routes+function('setupRoutes')
 funcs=funcs.replace('String(esp_random(),HEX)','std::to_string(esp_random())')
 work=root/'work'
 work.mkdir(exist_ok=True)

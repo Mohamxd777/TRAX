@@ -239,13 +239,22 @@ bool carHeightTick(uint32_t now) {
   }
   return true;
 }
+int carLaneAssist() {
+  if (!armed || !carArmed || !carDriveReady() || throttle<=0 || digitalRead(15)==LOW) return 0;
+  const bool leftDetected=digitalRead(3)==LOW;
+  const bool rightDetected=digitalRead(2)==LOW;
+  constexpr int correctionDegrees=8;
+  return leftDetected==rightDetected?0:leftDetected?correctionDegrees:-correctionDegrees;
+}
 void carSteeringTick(uint32_t now) {
   if(!carDriveReady()||uint32_t(now-carPoseAt)<CAR_STEERING_STEP_MS)return;
   // CyberCrawler vehicle mode offsets the front and rear yaw servos in opposite directions.
   constexpr int steeringDirection[4]={1,-1,-1,1};
+  const int assist=carLaneAssist();
+  const int steeringOffset=assist?assist:carSteeringOffset;
   for(int i=0;i<4;i++){
     const int leg=(carNextSteerLeg+i)%4;
-    const int angle=CAR_YAW_BASE[leg]+steeringDirection[leg]*carSteeringOffset;
+    const int angle=CAR_YAW_BASE[leg]+steeringDirection[leg]*steeringOffset;
     if(carYaw[leg]==angle)continue;
     if(writeLegAngle(leg,angle))carYaw[leg]=angle;
     carNextSteerLeg=(leg+1)%4;
@@ -365,7 +374,10 @@ void parkOnLinkLoss() {
 bool pauseForIrObstacle() {
   if (!armed || !carArmed || (throttle==0 && steer==0)) return false;
   const char* reason=nullptr;
-  if (throttle>0 && digitalRead(15)==LOW) reason="ir_front";
+  if (throttle>0) {
+    if (digitalRead(15)==LOW) reason="ir_front";
+    else if (digitalRead(3)==LOW && digitalRead(2)==LOW) reason="ir_both_sides";
+  }
   else if ((steer<0 || carSteeringOffset<0) && digitalRead(3)==LOW) reason="ir_left";
   else if ((steer>0 || carSteeringOffset>0) && digitalRead(2)==LOW) reason="ir_right";
   if (!reason) return false;
@@ -547,6 +559,7 @@ void reply() {
     ",\"pca\":"+String(pcaReady?"true":"false")+
     ",\"mpu\":"+String(mpuPresent?"true":"false")+
     ",\"irPaused\":"+String(irPaused?"true":"false")+
+    ",\"carLaneAssist\":"+String(carLaneAssist())+
     ",\"irGpio2\":"+String(digitalRead(2))+
     ",\"irGpio15\":"+String(digitalRead(15))+
     ",\"irGpio3\":"+String(digitalRead(3))+
