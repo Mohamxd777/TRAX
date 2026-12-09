@@ -2,54 +2,43 @@
 const char PAGE[] PROGMEM = R"HTML(
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TRAX Control</title>
 <style>
-:root{color-scheme:light;--bg:#edf3fc;--panel:#fff;--line:#cad8ec;--text:#10294c;--muted:#45617f;--accent:#1955ad;--button:#edf4ff;--navy:#103878;--yellow:#ffdb4d;--radius:15px}
+:root{color-scheme:light;--bg:#eef4fc;--panel:#fff;--line:#becfe6;--text:#142b4d;--muted:#435c7b;--accent:#1955ad;--button:#e2edff;--navy:#103d82;--yellow:#ffdb4d}
 *{box-sizing:border-box}[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif;accent-color:var(--accent)}
-main{max-width:1160px;margin:auto;padding:clamp(12px,3vw,32px)}
-header,.mode-row,.height-row,.drive-header{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap}
-header{background:var(--navy);color:#fff;padding:10px clamp(12px,3vw,22px);border-radius:var(--radius)}
+main{max-width:1200px;margin:auto;padding:clamp(14px,4vw,36px)}
+header,.mode-row,.height-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{background:var(--navy);color:#fff;padding:12px 16px;border-radius:12px}
 header form{margin:0}
-header a{color:#fff}
+header a,header .brand span{color:#fff}
 header :is(a,button):focus-visible{outline-color:var(--yellow)}
-header nav{margin-inline-start:auto}
-header nav a{display:inline-flex;min-height:44px;align-items:center;font-size:.9rem;font-weight:650}
+header nav{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap;margin-inline-start:auto}
+header nav a{display:inline-flex;min-height:44px;align-items:center}
+.brand{display:flex;align-items:baseline;gap:10px}
 h1,h2,h3{line-height:1.2;letter-spacing:-.025em;margin:0}
-h1{font-size:1.85rem;font-weight:800}h2{font-size:1.15rem}
+h1{font-size:1.85rem}h2{font-size:1.2rem}h3{font-size:1.45rem}
+.brand span{color:var(--muted);font-size:.9rem}
 a{color:var(--accent);text-underline-offset:.2em}
-.workspace{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin:12px 0;align-items:start}
+.workspace{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin:16px 0;align-items:start}
 .workspace>*{min-width:0}
-.panel,.utilities{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius)}
-.panel{padding:clamp(12px,3vw,22px);box-shadow:0 4px 14px #143c7910}
-.setup{grid-area:setup}.drive{grid-area:drive}.utilities{grid-area:utilities}
-.workspace{grid-template-areas:"setup" "drive" "utilities"}
+.panel,.tools{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:clamp(12px,3vw,20px)}
 .panel+.panel{margin-top:12px}
-.setup h2{margin-bottom:10px}
-.drive-header{margin-bottom:12px}
+.panel h2{margin-bottom:14px}
 p{margin:9px 0;color:var(--muted)}#notice{color:var(--text)}
-button,select{font:inherit;min-height:44px;border-radius:10px}
+button,select{font:inherit;min-height:44px;border-radius:8px}
 button{border:1px solid var(--line);background:var(--button);color:var(--text);font-weight:650;padding:0 12px;cursor:pointer}
 button:hover:not(:disabled){border-color:var(--accent)}
 button:disabled{opacity:.52;cursor:default}
 :is(button,select,input,summary,a,h3):focus-visible{outline:2px solid var(--accent);outline-offset:3px}
-select{padding:0 12px;background:var(--button);color:var(--text);border:1px solid var(--line)}
-.mode-row select{width:9rem;max-width:100%}
+select{padding:0 12px;background:var(--bg);color:var(--text);border:1px solid var(--line)}
 .wide{width:100%;margin-top:4px}
 #arm{background:var(--yellow);color:var(--text);border-color:#c29b15}
-.stop{background:#ac253c;border-color:#ac253c;color:#fff;letter-spacing:.04em}
-.stop:hover:not(:disabled){border-color:#74172a;background:#981f34}
+.stop{background:#a82f40;border-color:#f2848e;color:#fff}
 #crawlGaitRow{margin-top:8px}
 .confirm{display:flex;align-items:flex-start;gap:9px}
 .confirm input{width:19px;height:19px;flex:none;margin:3px 0 0;accent-color:var(--accent)}
-.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;text-align:center}
-.grid button{display:grid;place-content:center;justify-items:center;gap:3px;min-height:60px;line-height:1.1;padding:5px;font-size:.85rem;touch-action:none;user-select:none}
-.grid button[data-dir]::before{content:"";width:17px;height:17px;background:currentColor;clip-path:polygon(50% 5%,95% 50%,83% 62%,58% 37%,58% 95%,42% 95%,42% 37%,17% 62%,5% 50%);transform:rotate(var(--direction,0deg))}
-.grid .stop::before{content:"";width:12px;height:12px;margin:2px;background:currentColor;border-radius:2px}
-.grid button[data-dir]:enabled{background:var(--accent);border-color:var(--accent);color:#fff}
-.grid button[data-dir]:hover:enabled,.grid button[data-dir]:active:enabled{background:var(--navy);border-color:var(--navy)}
-.grid button.stop:active{background:#7c2430}
-.grid [data-dir=fl]{--direction:-45deg}.grid [data-dir=fr]{--direction:45deg}
-.grid [data-dir=l]{--direction:-90deg}.grid [data-dir=r]{--direction:90deg}
-.grid [data-dir=b]{--direction:180deg}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;text-align:center}
+.grid button{min-height:56px;padding:4px;font-size:.95rem;touch-action:none;user-select:none}
+.grid button:active:not(:disabled){background:#bed6fc}.grid button.stop:active{background:#7c2430}
 .grid [data-dir=f]{grid-column:2;grid-row:1}.grid [data-dir=l]{grid-column:1;grid-row:2}
 .grid [data-dir=fl]{grid-column:1;grid-row:1}.grid [data-dir=fr]{grid-column:3;grid-row:1}
 .grid #stop{grid-column:2;grid-row:2}.grid [data-dir=r]{grid-column:3;grid-row:2}
@@ -58,30 +47,22 @@ select{padding:0 12px;background:var(--button);color:var(--text);border:1px soli
 #steeringRow{margin-bottom:12px}
 .steer-row{display:flex;align-items:center;gap:10px}.steer-row input{flex:1;min-width:0;min-height:34px;accent-color:var(--accent)}
 .steer-row button{padding:0 10px}
-#connection{display:inline-flex;align-items:center;gap:7px;background:#ffffff19;color:#fff;border-radius:20px;padding:4px 9px;margin:0;font-size:.78rem;font-weight:650;line-height:1.35}
-#connection::before{content:"";flex:none;width:7px;height:7px;border-radius:50%;background:#b9cde9}
-#connection[data-state=ready]::before{background:#fff}
-#connection[data-state=armed]{background:var(--yellow);color:var(--text)}
-#connection[data-state=armed]::before{background:var(--navy)}
+#connection{color:var(--accent);font-weight:650;margin:12px 0 0}
 #message,#irNotice{background:#fff2aa;color:#553d05;border-radius:8px;margin:8px 0;padding:8px 12px}
 #message:empty{display:none}
 #motionHelp{margin:10px 0 0;font-size:.92rem}
 #speedRow{margin-top:14px}#speed{width:100%;accent-color:var(--accent);min-height:30px}
 details{color:var(--muted)}
-summary{cursor:pointer;min-height:44px;align-content:center;color:var(--text);font-size:.9rem;font-weight:650}
-summary:hover{color:var(--accent)}
-.tools{padding:0 14px}
-.tools:not([hidden])~.tools{border-top:1px solid var(--line)}
-.tools[hidden]+.tools{border-top:0}
-.tools[open]{padding-bottom:12px}
+summary{cursor:pointer;min-height:44px;align-content:center;color:var(--text);font-weight:650}
+.tools{margin-top:12px;padding-block:4px}
+.tools[open]{padding-bottom:14px}
 .trim-row{display:block;margin-top:10px}.trim-row input{display:block;width:100%;min-height:30px;accent-color:var(--accent)}
 .hardware{display:flex;gap:8px 16px;flex-wrap:wrap;font-size:.9rem;margin:6px 0}
 .camera-actions{display:flex;align-items:center;gap:10px 16px;flex-wrap:wrap;margin-bottom:12px}
 .camera-actions button{padding:0 12px}
-.drive-view{display:grid;gap:14px;align-items:start}
+.drive-view{display:grid;gap:16px;align-items:start}
 .drive-inputs,.camera-panel{min-width:0}
-.drive-inputs{width:min(100%,460px);margin-inline:auto}
-.camera-stage{position:relative;background:#080d11;overflow:hidden;border-radius:10px;width:min(100%,260px);margin-inline:auto}
+.camera-stage{position:relative;background:#080d11;overflow:hidden;border-radius:9px}
 .camera-stage canvas{width:100%;height:auto;display:block}
 #cameraOverlay{position:absolute;inset:0;pointer-events:none}
 .camera-caption{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:.9rem}
@@ -89,31 +70,20 @@ summary:hover{color:var(--accent)}
 .recording{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
 .recording h3{font-size:1rem;margin-bottom:10px}
 #trainingLabel{font:inherit;min-height:44px;max-width:100%;width:16em;padding:0 8px}
-@media(max-width:519px){
-  header{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 10px}
-  header nav{grid-area:1/2}
-  header form{grid-area:2/2}
-  #connection{justify-self:start}
-  .grid button{font-size:.8rem}
-}
 @media(min-width:760px){
-  .workspace{grid-template-columns:minmax(254px,1fr) minmax(0,2.3fr);grid-template-rows:auto 1fr;grid-template-areas:"setup drive" "utilities drive";gap:14px}
-  .grid button{min-height:68px}
-}
-@media(min-width:960px){
+  .workspace{grid-template-columns:minmax(245px,1fr) minmax(0,2.25fr)}
   .drive-view:has(.camera-panel:not([hidden])){grid-template-columns:repeat(2,minmax(0,1fr))}
-  .camera-stage{width:100%}
 }
 </style></head>
 <body><main>
 <header>
-<h1>TRAX</h1>
-<p id="connection" role="status">Connecting…</p>
+<div class="brand"><h1>TRAX</h1><span>Robot controller</span></div>
 <nav aria-label="Dashboard"><a href="/calibrate">Servo Setup</a></nav>
 </header>
+<p id="connection" role="status">Connecting…</p>
 <p id="message" role="status"></p>
 <div class="workspace">
-<div class="setup">
+<div>
 <section class="panel" aria-labelledby="setupHeading">
 <h2 id="setupHeading">Drive setup</h2>
 <div class="mode-row"><label for="mode">Drive mode</label>
@@ -129,10 +99,9 @@ summary:hover{color:var(--accent)}
 <div class="height-row"><strong>Ride height</strong><button id="carHeightHigh" disabled>High</button><button id="carHeightNormal" disabled>Normal</button><button id="carHeightLow" disabled>Low</button></div>
 </section>
 </div>
-<section class="panel drive" aria-labelledby="driveHeading">
-<div class="drive-header">
+<section class="panel" aria-labelledby="driveHeading">
 <h2 id="driveHeading">Drive controls</h2>
-<button id="cameraToggle" type="button" aria-expanded="false" aria-controls="cameraPanel" disabled>Show camera</button>
+<div class="camera-actions"><button id="cameraToggle" type="button" aria-expanded="false" aria-controls="cameraPanel" disabled>Show camera</button>
 </div>
 <div class="drive-view">
 <div id="cameraPanel" class="camera-panel" hidden>
@@ -162,7 +131,7 @@ summary:hover{color:var(--accent)}
 <div id="speedRow"><label for="speed">Speed <strong id="speedText">50%</strong></label><input id="speed" type="range" min="5" max="40" value="20"></div>
 </div></div>
 </section>
-<div class="utilities">
+</div>
 <details class="tools" id="crawlTrimPanel"><summary>Crawl trim</summary>
 <label class="trim-row">Forward · <strong id="crawlForwardTrimValue"></strong><input id="crawlForwardTrim" type="range" min="-50" max="50" step="1" value="45" aria-label="Forward crawl trim"></label>
 <label class="trim-row">Backward · <strong id="crawlBackwardTrimValue"></strong><input id="crawlBackwardTrim" type="range" min="-30" max="30" step="1" value="6" aria-label="Backward crawl trim"></label>
@@ -174,8 +143,6 @@ summary:hover{color:var(--accent)}
 <details class="tools"><summary>Connection details</summary><div class="hardware"><span id="ip">IP —</span><span id="pca">PCA9685 —</span><span id="mpu">MPU6050 —</span><span id="cameraCheck">Camera —</span><span id="carPulseCheck" hidden>Car is using tested pulses</span></div>
 <p id="irStatus">IR GPIO readings unavailable</p>
 </details>
-</div>
-</div>
 </main>
 <script>
 const $=id=>document.getElementById(id),buttons=[...document.querySelectorAll('[data-dir]')];
@@ -224,7 +191,6 @@ function updateControls(){
     $('carPulseCheck').hidden=true;
   }
   const mode=$('mode').value,car=mode==='car',legs=mode!=='wheels',remoteArmed=online&&status?.armed;
-  $('connection').dataset.state=remoteArmed?'armed':online?'ready':'offline';
   const calibrated=!!status?.calibrated;
   const canDrive=armed&&!recovering&&!pendingPose&&!status?.poseChanging&&(!car||status?.carReady);
   const canSetPose=canDrive&&!held&&!status.throttle&&!status.steer&&!status.crawlSettling;
