@@ -451,6 +451,7 @@ int main(){
  assert(throttle==0&&steer==0&&pwm.channels.size()==poseWrites);
  now=lastCommand+COMMAND_TIMEOUT_MS;safetyTick();
  assert(armed&&linkPaused&&poseChanging);
+ assert(std::strcmp(keepCarPoseAlive(lease.c_str()),"paused")==0&&linkPaused);
  WiFi.connection=0;
  for(int step=0;step<50&&!carReady;step++){now+=1000;safetyTick();}
  assert(armed&&carReady&&throttle==0&&steer==0);

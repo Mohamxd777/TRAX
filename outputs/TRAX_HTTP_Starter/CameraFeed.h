@@ -4,11 +4,12 @@
 #include <esp_http_server.h>
 #include <esp_timer.h>
 #include <img_converters.h>
+#include <lwip/sockets.h>
 
 // Arduino ESP32 3.3.3 assigns camera SCCB to I2C1. Wire uses I2C0 on GPIO 13/14.
 constexpr uint16_t CAMERA_HTTP_PORT=81;
 constexpr uint32_t CAMERA_STREAM_PERIOD_MS=90;
-constexpr uint32_t CAMERA_STREAM_BURST_MS=500;
+constexpr uint32_t CAMERA_STREAM_BURST_MS=4000;
 constexpr size_t CAMERA_STREAM_MAX_JPEG=128*1024;
 httpd_handle_t cameraServer=nullptr;
 std::atomic<bool> cameraAccepting{false};
@@ -128,6 +129,8 @@ esp_err_t serveCamera(httpd_req_t* request) {
     httpd_resp_set_hdr(request,"Access-Control-Allow-Origin",controller);
     httpd_resp_set_hdr(request,"Vary","Origin");
   }
+  const int noDelay=1;
+  setsockopt(httpd_req_to_sockfd(request),IPPROTO_TCP,TCP_NODELAY,&noDelay,sizeof(noDelay));
   httpd_resp_set_hdr(request,"Cache-Control","no-store");
   if (!cameraAccepting.load()) {
     httpd_resp_set_status(request,"503 Service Unavailable");

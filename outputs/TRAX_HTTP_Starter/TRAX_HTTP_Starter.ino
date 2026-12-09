@@ -40,6 +40,16 @@ class TRAXWebServer : public WebServer {
 public:
   TRAXWebServer():WebServer(80){}
   bool listening(){return bool(_server);}
+  void handleClient() override {
+    if (_currentStatus==HC_WAIT_READ && !_currentClient.available() &&
+        uint32_t(millis()-_statusChange)>=1200) {
+      _currentClient=NetworkClient();
+      _currentStatus=HC_NONE;
+      _currentUpload.reset();
+      _currentRaw.reset();
+    }
+    WebServer::handleClient();
+  }
 };
 TRAXWebServer server;
 Adafruit_PWMServoDriver pwm(0x40, Wire);
@@ -217,8 +227,9 @@ const char* keepCarPoseAlive(const char* token) {
   MotorLock lock;
   const uint32_t now=millis();
   if (!armed || !carArmed || !pcaReady || updating || WiFi.status()!=WL_CONNECTED ||
-      linkPaused || throttle || steer || uint32_t(now-lastCommand)>=COMMAND_TIMEOUT_MS || lease!=token) return nullptr;
+      throttle || steer || lease!=token) return nullptr;
   if (!poseChanging && !carDriveReady()) return nullptr;
+  if (linkPaused || uint32_t(now-lastCommand)>=COMMAND_TIMEOUT_MS) return "paused";
   lastCommand=now;
   return poseChanging?"posing":"ready";
 }
@@ -498,6 +509,7 @@ bool applyDrive(int straightTrim) {
   return true;
 }
 void error(int code,const char* message) {
+  server.client().setNoDelay(true);
   server.send(code,"application/json",String("{\"error\":\"")+message+"\"}");
 }
 void reply() {
@@ -508,7 +520,7 @@ void reply() {
   wifi_ps_type_t ps=WIFI_PS_NONE;
   bool psKnown=esp_wifi_get_ps(&ps)==ESP_OK;
   const esp_reset_reason_t resetReason=esp_reset_reason();
-  json="{\"version\":90,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
+  json="{\"version\":91,\"wifiSleep\":"+String(psKnown?(ps==WIFI_PS_NONE?"false":"true"):"null")+
     ",\"httpListening\":"+String(server.listening()?"true":"false")+
     ",\"uptimeMs\":"+String(millis())+",\"rssi\":"+String(WiFi.RSSI())+
     ",\"resetReason\":"+String(int(resetReason))+
@@ -703,7 +715,7 @@ void networkTick() {
   }
 }
 void setup() {
-  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v90");
+  Serial.begin(115200);Serial.println("\nTRAX HTTP STARTER v91");
   motorMutex=xSemaphoreCreateRecursiveMutex();
   if (!motorMutex) {Serial.println("Fatal: safety mutex allocation failed");while(true)delay(1000);}
   Wire.begin(13,14,100000);Wire.setTimeOut(10);probeBus();
@@ -713,6 +725,7 @@ void setup() {
       "motorSafety",3072,nullptr,3,nullptr)!=pdPASS) {
     Serial.println("Fatal: safety task allocation failed");while(true)delay(1000);
   }
+  server.enableDelay(false);
   setupRoutes();
   ArduinoOTA.setHostname("TRAX");ArduinoOTA.setPort(3232);
   ArduinoOTA.setPassword(OTA_PASS);ArduinoOTA.setMdnsEnabled(true);

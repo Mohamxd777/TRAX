@@ -121,8 +121,8 @@ function leaveControls(){
   pauseController();
   navigator.sendBeacon('/api/drive',new URLSearchParams(neutral(status)));
 }
-let carPoseSocket=null,carPoseLinkFailed=false,carPoseAckAt=0,carIdleAxle=0;
-async function request(path,data,timeout=450){const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),timeout);try{const r=await fetch(path,{method:data?'POST':'GET',body:data?new URLSearchParams(data):undefined,cache:'no-store',signal:abort.signal});const j=await r.json();if(!r.ok){const e=Error(j.error||`HTTP ${r.status}`);e.status=r.status;throw e}return j}finally{clearTimeout(timer)}}
+let carPoseSocket=null,carPoseRetryAt=0,carPoseConnectingAt=0,carPoseAckAt=0,carIdleAxle=0;
+async function request(path,data,timeout=900){const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),timeout);try{const r=await fetch(path,{method:data?'POST':'GET',body:data?new URLSearchParams(data):undefined,cache:'no-store',signal:abort.signal});const j=await r.json();if(!r.ok){const e=Error(j.error||`HTTP ${r.status}`);e.status=r.status;throw e}return j}finally{clearTimeout(timer)}}
 function updateControls(){
   const mode=$('mode').value,car=mode==='car',legs=mode!=='wheels',remoteArmed=online&&status?.armed;
   const calibrated=!!status?.calibrated;
@@ -187,11 +187,11 @@ function render(r){
   }
   if(!armed){held=null;rememberOwner('');carIdleAxle=0;resetSteering()}
   if(!armed||r.mode!=='car'||r.throttle||r.steer||(!r.poseChanging&&!r.carReady)){
-    closeCarPoseLink();carPoseLinkFailed=false;
+    closeCarPoseLink();carPoseRetryAt=0;
   }
   updateControls();
 }
-function failed(e){if(legSession()){pauseController();return}const wasArmed=armed;held=null;pendingPose=null;armed=false;online=false;lease='';epoch++;closeCarPoseLink();if(!e.status)failures++;$('connection').textContent=e.status?'Connected · controls paused':failures>=3?'Disconnected':'Connection delayed · controls paused';updateControls();$('message').textContent=e.name==='AbortError'?'Waiting for TRAX to respond…':e.message;if(wasArmed)request('/api/stop',{},1000).catch(()=>{})}
+function failed(e){if(legSession()){if((!e?.status||e.status===409)&&++failures<4)return;pauseController();return}const wasArmed=armed;held=null;pendingPose=null;armed=false;online=false;lease='';epoch++;closeCarPoseLink();if(!e.status)failures++;$('connection').textContent=e.status?'Connected · controls paused':failures>=4?'Disconnected':'Connection delayed · controls paused';updateControls();$('message').textContent=e.name==='AbortError'?'Waiting for TRAX to respond…':e.message;if(wasArmed)request('/api/stop',{},1000).catch(()=>{})}
 async function stop(source='controller-stop'){
   held=null;pendingPose=null;rememberOwner('');armed=false;closeCarPoseLink();
   const myEpoch=++epoch;updateControls();
@@ -202,33 +202,56 @@ function closeCarPoseLink(){
   const socket=carPoseSocket;carPoseSocket=null;
   if(socket)socket.close();
 }
+async function recoverSession(myEpoch,car){
+  const s=await request('/api/status',undefined,2500);
+  if(myEpoch!==epoch)return;
+  if(!s.armed||s.lease!==lease){render(s);return}
+  status=s;seq=Math.max(seq,s.sequence||0);
+  const hold=neutral(s);
+  if(car)hold.axle=carIdleAxle;
+  const r=await request('/api/drive',hold,1500);
+  if(myEpoch===epoch)render(r);
+}
+async function recoverPaused(){
+  if(busy||recovering||!armed||document.hidden)return;
+  const myEpoch=epoch;busy=true;
+  try{await recoverSession(myEpoch,$('mode').value==='car')}
+  catch(e){if(myEpoch===epoch)failed(e)}
+  finally{busy=false}
+}
 function sendCarPoseHeartbeat(){
-  if(!status?.carPoseLink||carPoseLinkFailed||typeof WebSocket!=='function')return false;
+  if(!status?.carPoseLink||performance.now()<carPoseRetryAt||typeof WebSocket!=='function')return false;
   if(!carPoseSocket){
     const url=new URL('/car-pose',window.location.href);
     url.protocol='ws:';url.port='82';
     let socket;
-    try{socket=new WebSocket(url)}catch{carPoseLinkFailed=true;return false}
+    try{socket=new WebSocket(url)}catch{carPoseRetryAt=performance.now()+2500;return false}
     carPoseSocket=socket;
+    carPoseConnectingAt=performance.now();
     socket.onopen=()=>{
       if(socket!==carPoseSocket||!armed||document.hidden)return;
       carPoseAckAt=performance.now();socket.send(lease);
     };
     socket.onmessage=({data})=>{
       if(socket!==carPoseSocket||!armed)return;
-      carPoseAckAt=performance.now();
+      failures=0;carPoseAckAt=performance.now();
+      if(data==='paused'){recoverPaused();return}
       if(data==='ready'&&status?.poseChanging){
         render({...status,poseChanging:false,carReady:true});
       }
     };
     socket.onclose=()=>{
       if(socket!==carPoseSocket)return;
-      carPoseSocket=null;carPoseLinkFailed=true;motion();
+      carPoseSocket=null;carPoseRetryAt=performance.now()+2500;motion();
     };
   }
-  if(carPoseSocket.readyState!==WebSocket.OPEN)return false;
-  if(performance.now()-carPoseAckAt>=450){
-    closeCarPoseLink();carPoseLinkFailed=true;
+  if(carPoseSocket.readyState!==WebSocket.OPEN){
+    if(performance.now()-carPoseConnectingAt<900)return true;
+    closeCarPoseLink();carPoseRetryAt=performance.now()+2500;
+    return false;
+  }
+  if(performance.now()-carPoseAckAt>=1200){
+    closeCarPoseLink();carPoseRetryAt=performance.now()+2500;
     return false;
   }else if(!carPoseSocket.bufferedAmount){
     carPoseSocket.send(lease);
@@ -243,9 +266,9 @@ async function motion(){
   const carIdleHeartbeat=car&&status?.carReady&&!status.throttle&&!status.steer&&
     !d&&!pose&&Number($('steering').value)===carIdleAxle;
   if((carPoseHeartbeat||carIdleHeartbeat)&&sendCarPoseHeartbeat())return;
+  if(!carPoseHeartbeat&&!carIdleHeartbeat)closeCarPoseLink();
   busy=true;
-  // The HTTP fallback can retry one neutral request within the firmware's watchdog.
-  const timeout=carPoseHeartbeat?180:250;
+  const timeout=d?700:900;
   try{
     const curve=d==='fl'?-1:d==='fr'?1:0;
     const angle=Number($('steering').value);
@@ -266,14 +289,28 @@ async function motion(){
     let r;
     try{r=await request('/api/drive',command,timeout)}
     catch(e){
-      if(e.name!=='AbortError'&&e.name!=='TypeError')throw e;
       if(myEpoch!==epoch||!armed||document.hidden)return;
+      if(legSession()&&(e.name==='AbortError'||e.name==='TypeError'||e.status===409)){
+        if(d||pose){held=null;pendingPose=null;updateControls()}
+        if(e.status===409){await recoverSession(myEpoch,car);return}
+        const hold=neutral(status);
+        if(car)hold.axle=carIdleAxle;
+        try{r=await request('/api/drive',hold,1200)}
+        catch(retryError){
+          if(myEpoch!==epoch)return;
+          if(retryError.status===409){await recoverSession(myEpoch,car);return}
+          throw retryError;
+        }
+        if(myEpoch===epoch)render(r);
+        return;
+      }
+      if(e.name!=='AbortError'&&e.name!=='TypeError')throw e;
       held=null;pendingPose=null;recovering=true;
       closeCarPoseLink();updateControls();
-      $('message').textContent='Confirming stop�';
+      $('message').textContent='Confirming stop…';
       const hold=neutral(status);
       if(car)hold.axle=carIdleAxle;
-      r=await request('/api/drive',hold,carPoseHeartbeat?180:250);
+      r=await request('/api/drive',hold,700);
       if(myEpoch===epoch){
         recovering=false;render(r);
         if(armed)$('message').textContent='Stopped. Press a direction to drive.';
@@ -343,10 +380,15 @@ $('arm').onclick=async()=>{
       rememberOwner(command.owner);
     }
     if(mode==='crawl')command.gait=$('crawlGait').value;
-    const r=await request('/api/arm',command,mode==='car'?2000:1000);
+    const r=await request('/api/arm',command,2500);
     if(myEpoch!==epoch)return
     rememberOwner(r.lease);seq=0;render(r);
-  }catch(e){if(myEpoch===epoch)failed(e)}
+  }catch(e){
+    if(myEpoch===epoch){
+      failed(e);
+      if(legSession()&&!e.status)setTimeout(poll,150);
+    }
+  }
   finally{
     armPending=false;updateControls();
     if(armed&&mode==='car'&&myEpoch===epoch)motion();
@@ -376,20 +418,18 @@ async function poll(){
   polling=true;
   const myEpoch=epoch;
   try{
-    let r=await request('/api/status',undefined,2000);
+    let r=await request('/api/status',undefined,2500);
     if(myEpoch!==epoch)return;
     if(lease&&r.armed&&r.mode!=='wheels'&&r.lease===lease){
       seq=Math.max(seq,r.sequence||0);
-      r=await request('/api/drive',neutral(r),450);
+      r=await request('/api/drive',neutral(r),1500);
       if(myEpoch!==epoch)return;
     }
     render(r);
   }catch(e){
     if(myEpoch!==epoch)return;
-    if(!lease && !status?.armed && online && !e.status && failures===0){
-      failures=1;online=false;updateControls();
-      $('message').textContent='Checking controller status�';
-    }else failed(e);
+    if(!e.status&&(online||legSession())&&++failures<4)return;
+    failed(e);
   }
   finally{polling=false}
 }
