@@ -1,5 +1,30 @@
 # Record fourth-floor references
 
+## Drive and record from the laptop
+
+On the same network as TRAX, open PowerShell in the repo and run:
+
+```powershell
+node gateway/gateway.mjs --training 10.222.170.206
+```
+
+Open http://127.0.0.1:3081 and sign in with the password printed in the terminal.
+Use this dashboard as the car controller. Stop and disarm from the mobile
+controller before switching, then close its camera preview and quit any
+standalone recorder so the training dashboard is the only camera client.
+
+Select **Show camera**, then **Start recording** at Room 405 beside the hydrant.
+The dashboard saves the JPEGs it is already previewing. Change the label and
+select **Apply label** when you reach another room, or label the intervening
+hallway as travel. Select **Pause** for breaks.
+
+When finished, stop and disarm the car, then select **Export recording** to
+download a `.tar` containing the JPEGs and `frames.jsonl`. Keep that archive
+for analysis. Frames are held in the tab until exported. At the 64 MiB
+recording limit, export and reload before starting another recording.
+
+## Standalone recorder
+
 On a laptop with Node.js 22 or later, join the robot's Wi-Fi network. From the
 repository root, run the recorder with the robot's IP address:
 

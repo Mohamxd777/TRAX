@@ -22,6 +22,16 @@ const dashboard = asset('Dashboard.h', 'PAGE')
   .replace('<html lang="en">', '<html lang="en" data-trax-gateway>')
   .replace('</header>', '<form method="post" action="/logout"><button type="submit">Sign out</button></form></header>');
 const camera = asset('CameraPage.h', 'CAMERA_JS');
+const trainingPanel = `<section aria-label="Floor recording" style="margin:0 0 12px">
+<form id="trainingForm" class="camera-actions" style="margin-bottom:4px">
+<label for="trainingLabel">Room or waypoint</label>
+<input id="trainingLabel" required maxlength="160" value="405 | tile 0 | fire hydrant"
+ style="font:inherit;min-height:44px;max-width:100%;width:16em">
+<button id="trainingRecord">Start recording</button>
+<button id="trainingPause" type="button" disabled>Pause</button>
+<button id="trainingExport" type="button" disabled>Export recording</button>
+</form><output id="trainingStatus" role="status">Show the camera to start recording.</output>
+</section>`;
 const getRoutes = new Set(['/api/status', '/calibrate', '/api/cal/diagnostics', '/floor-markers',
   '/floor-markers.js', '/floor-worker.js', '/aruco.js']);
 const postRoutes = new Set(['/api/arm', '/api/drive', '/api/stop', '/api/disarm',
@@ -83,9 +93,10 @@ function proxyHttp(client, response, path, target, upstreamOrigin, headers, body
   upstream.end(body);
 }
 
-export function createGateway({ siteOrigin, password, robot }) {
+export function createGateway({ siteOrigin, password, robot, training = false }) {
   const origin = new URL(siteOrigin);
   const secure = origin.protocol === 'https:';
+  if (training && secure) throw new Error('Training mode requires a loopback HTTP origin.');
   if (origin.origin !== siteOrigin || (!secure && !(origin.protocol === 'http:' && origin.hostname === '127.0.0.1'))) {
     throw new Error('Set TRAX_SITE_ORIGIN to the HTTPS origin, or the loopback origin for a local test.');
   }
@@ -157,8 +168,21 @@ export function createGateway({ siteOrigin, password, robot }) {
         return send(303, '', 'text/plain', { location: '/login', 'set-cookie': `${cookieName}=; Max-Age=0; ${cookieFlags}` });
       }
       if (request.method === 'GET') {
-        if (path === '/') return send(200, dashboard, 'text/html; charset=utf-8');
-        if (path === '/camera.js') return send(200, camera, 'text/javascript; charset=utf-8');
+        if (path === '/') {
+          const page = training ? dashboard
+            .replace('<div class="drive-view">', `${trainingPanel}<div class="drive-view">`)
+            .replace('</body>', '<script type="module" src="/training.js"></script></body>') : dashboard;
+          return send(200, page, 'text/html; charset=utf-8');
+        }
+        if (path === '/camera.js') {
+          const script = training ? camera
+            .replace('const control=remote?null:window.traxCameraLink;', 'const control=window.traxCameraLink;')
+            .replace('lastFrameAt=receivedAt;', 'lastFrameAt=receivedAt; window.traxTrainingFrame?.(jpeg);') : camera;
+          return send(200, script, 'text/javascript; charset=utf-8');
+        }
+        if (training && path === '/training.js') {
+          return send(200, readFileSync(new URL('training.mjs', import.meta.url)), 'text/javascript; charset=utf-8');
+        }
         if (path === '/frame.jpg' || path === '/stream') return proxyHttp(request, response, path, robot.camera, upstreamOrigin, headers);
         if (getRoutes.has(path)) return proxyHttp(request, response, path, robot.main, upstreamOrigin, headers);
       }
@@ -216,11 +240,17 @@ export function createGateway({ siteOrigin, password, robot }) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const hostname = process.env.TRAX_ROBOT_IP || '';
+  const training = process.argv[2] === '--training';
+  const hostname = (training ? process.argv[3] : process.env.TRAX_ROBOT_IP) || '';
   const local = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/;
   if (!isIPv4(hostname) || !local.test(hostname)) throw new Error('Set TRAX_ROBOT_IP to the robot’s private IPv4 address.');
-  const port = Number(process.env.TRAX_GATEWAY_PORT || 3080);
-  const server = createGateway({ siteOrigin: process.env.TRAX_SITE_ORIGIN, password: process.env.TRAX_GATEWAY_PASSWORD,
+  const port = Number(process.env.TRAX_GATEWAY_PORT || (training ? 3081 : 3080));
+  const siteOrigin = training ? `http://127.0.0.1:${port}` : process.env.TRAX_SITE_ORIGIN;
+  const password = training ? randomBytes(12).toString('base64url') : process.env.TRAX_GATEWAY_PASSWORD;
+  const server = createGateway({ siteOrigin, password, training,
     robot: { main: { hostname, port: 80 }, camera: { hostname, port: 81 }, car: { hostname, port: 82 } } });
-  server.listen(port, '127.0.0.1', () => console.log(`TRAX gateway listening on 127.0.0.1:${port}`));
+  server.listen(port, '127.0.0.1', () => {
+    console.log(`TRAX gateway listening on ${siteOrigin}`);
+    if (training) console.log(`Local training password: ${password}`);
+  });
 }
