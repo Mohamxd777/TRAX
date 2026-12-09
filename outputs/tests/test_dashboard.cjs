@@ -55,7 +55,7 @@ const flush=()=>new Promise(r=>setImmediate(r));
  assert.equal(calls.at(-1).opt.body.get('mode'),'crawl');assert.equal(calls.at(-1).opt.body.get('ready'),'yes');
  assert.equal(calls.at(-1).opt.body.get('gait'),'ripple');
  assert.equal(el('connection').textContent,'Armed · crawl · ripple');assert(el('mode').disabled&&!el('crawlGait').disabled);
- latency=20;const heartbeat=vm.runInContext('motion()',context);latency=0;
+ latency=400;const heartbeat=vm.runInContext('motion()',context);latency=0;
  dirs[2].onpointerdown({preventDefault(){},pointerId:1});
  assert.equal(calls.at(-1).opt.body.get('s'),'0');
  await heartbeat;await flush();
@@ -163,7 +163,7 @@ const flush=()=>new Promise(r=>setImmediate(r));
  assert.equal(recovery[1].opt.body.get('t'),'0');assert.equal(recovery[1].opt.body.get('s'),'0');
  assert.equal(vm.runInContext('armed && held===null',context),true);
  assert(calls.slice(droppedStart).every(c=>c.path!=='/api/stop'));
- fail=true;await vm.runInContext('motion()',context);assert.equal(el('connection').textContent,'Connection delayed · controls paused');assert(dirs.every(d=>d.disabled));assert.equal(timeouts.at(-2),250,'movement keeps short timeout');
+ fail=true;await vm.runInContext('motion()',context);assert.equal(el('connection').textContent,'Connection delayed · controls paused');assert(dirs.every(d=>d.disabled));assert.equal(timeouts.at(-2),1200,'neutral recovery tolerates delayed replies');
  await vm.runInContext('poll()',context);assert.notEqual(el('connection').textContent,'Disconnected');
  await vm.runInContext('poll()',context);assert.equal(el('connection').textContent,'Disconnected');
  fail=false;state={...state,armed:false,lease:''};latency=700;await vm.runInContext('poll()',context);assert.equal(el('connection').textContent,'Connected · disarmed');assert.equal(el('message').textContent,'');latency=0;
@@ -180,7 +180,7 @@ const flush=()=>new Promise(r=>setImmediate(r));
  const [arm,firstPoseHeartbeat,retry]=calls.slice(carArmStart);
  assert.equal(arm.path,'/api/arm');
  assert.deepEqual(calls.slice(carArmStart).map(call=>call.path),['/api/arm','/api/drive','/api/drive']);
- assert.deepEqual(timeouts.slice(carArmTimeouts),[2000,180,180]);
+ assert.deepEqual(timeouts.slice(carArmTimeouts),[2000,1200,1200]);
  for(const call of [firstPoseHeartbeat,retry]){
    assert.equal(call.opt.body.get('t'),'0');assert.equal(call.opt.body.get('s'),'0');
  }

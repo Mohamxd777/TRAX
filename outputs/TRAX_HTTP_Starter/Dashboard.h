@@ -244,8 +244,8 @@ async function motion(){
     !d&&!pose&&Number($('steering').value)===carIdleAxle;
   if((carPoseHeartbeat||carIdleHeartbeat)&&sendCarPoseHeartbeat())return;
   busy=true;
-  // The HTTP fallback can retry one neutral request within the firmware's watchdog.
-  const timeout=carPoseHeartbeat?180:250;
+  // The motor watchdog runs independently of the browser's reply timeout.
+  const timeout=d?550:1200;
   try{
     const curve=d==='fl'?-1:d==='fr'?1:0;
     const angle=Number($('steering').value);
@@ -273,7 +273,7 @@ async function motion(){
       $('message').textContent='Confirming stop…';
       const hold=neutral(status);
       if(car)hold.axle=carIdleAxle;
-      r=await request('/api/drive',hold,carPoseHeartbeat?180:250);
+      r=await request('/api/drive',hold,1200);
       if(myEpoch===epoch){
         recovering=false;render(r);
         if(armed)$('message').textContent='Stopped. Press a direction to drive.';
