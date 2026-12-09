@@ -360,6 +360,16 @@ void parkOnLinkLoss() {
   carSteeringOffset=0;
   if (carArmed && !poseChanging) applyDrive(0);
 }
+bool stopForIrObstacle() {
+  if (!armed || !carArmed || (throttle==0 && steer==0)) return false;
+  const char* reason=nullptr;
+  if (throttle>0 && digitalRead(15)==LOW) reason="ir_front";
+  else if (throttle<0 && digitalRead(2)==LOW) reason="ir_back";
+  else if ((steer<0 || carSteeringOffset<0) && digitalRead(3)==LOW) reason="ir_left";
+  if (!reason) return false;
+  disarmBecause(reason);
+  return true;
+}
 void safetyTick() {
   MotorLock lock;
   if(calibrationLease.length()) {
@@ -418,6 +428,7 @@ void safetyTick() {
   if (armed && updating) disarmBecause("ota_active");
   else if (armed && (WiFi.status()!=WL_CONNECTED || uint32_t(millis()-lastCommand)>=COMMAND_TIMEOUT_MS))
     parkOnLinkLoss();
+  if (stopForIrObstacle()) return;
   if (armed && poseChanging) {
     carTick(millis());
   } else if (armed && crawlArmed) {
@@ -664,7 +675,7 @@ void setupRoutes() {
         crawlStraightTrim=hasCrawlTrim?crawlTrim:s==0?(t<0?CRAWL_BACKWARD_TRIM:CRAWL_FORWARD_TRIM):0;
         crawlHoldHeading=t!=0&&s==0&&server.arg("heading")=="yes";
       }
-      if (!(crawlArmed?crawlTick(lastCommand):applyDrive(trim))) result=503;
+      if (!stopForIrObstacle() && !(crawlArmed?crawlTick(lastCommand):applyDrive(trim))) result=503;
     }
     } }
     if (result) {error(result,"Disarmed, stale command or PCA unavailable");return;} reply();

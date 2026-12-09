@@ -93,6 +93,9 @@ uint32_t carHeightAt=0;
 uint32_t crawlPoseAt=0;
 int crawlAngles[8]={};
 int legPrescale=0;
+constexpr int LOW=0;
+int irLevel[16]={1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1};
+int digitalRead(int pin){return irLevel[pin];}
 int throttle=0,steer=0;uint32_t lastCommand=0,sequence=0;String lease,resumeToken;bool linkPaused=false;bool applyDrive(int);
 constexpr int HTTP_GET=0,HTTP_POST=1,HEX=16; const char* PAGE="dashboard";
 const char *CAMERA_JS="camera",*FLOOR_MARKERS_PAGE="markers",*FLOOR_MARKERS_JS="labels",*FLOOR_WORKER_JS="worker",*FLOOR_DETECTOR_VENDOR="detector";
@@ -112,7 +115,15 @@ tests=r'''
 int main(){
  loadWheelCalibration();
  const auto ticksAt=[](int us){return (us*25+61)/122;};
- pcaReady=true;armed=false;throttle=20;assert(!applyDrive(0));assert(pwm.channels.empty());
+ pcaReady=true;
+ for(int pin : {15,2,3}) {
+   armed=carArmed=true;throttle=pin==15?20:pin==2?-20:0;steer=pin==3?-20:0;
+   irLevel[pin]=LOW;
+   assert(stopForIrObstacle()&&!armed&&throttle==0&&steer==0);
+   irLevel[pin]=1;
+   assert(!stopForIrObstacle()&&!armed);
+ }
+ armed=false;throttle=20;assert(!applyDrive(0));assert(pwm.channels.empty());
  armed=true;lease="old";lastCommand=100;now=699;safetyTick();assert(armed);
  now=700;safetyTick();assert(!armed&&lease.empty()&&throttle==0&&Wire.off>0);
  armed=true;lastCommand=UINT32_MAX-100;now=499;safetyTick();assert(!armed);
@@ -813,7 +824,7 @@ import re
 routes=re.sub(r'String\((calAudit\.(?:channel|pulseUs|expectedOffTicks|startOn|startOff|mode1|mode2|prescale|secondPulseUs|secondExpectedOff|secondReadbackOff|sweepMinReachedUs|sweepMaxReachedUs|sweepTravelMs|wrapSteps|wrapPulseUs))\)',r'std::to_string(\1)',routes)
 for name in ['channel','duration','lowDeg','highDeg','sessionAge','currentOn','currentOff','liveMode1','liveMode2','CAL_PULSE_MS','carPulses.forward[i]','carPulses.backward[i]']:
     routes=routes.replace('String('+name+')','std::to_string('+name+')')
-funcs='\n'.join(function(n) for n in ['responds','allOff','disarm','disarmBecause','writeLegAngle','prepareLegPose','writeCrawlPose','startCrawl','crawlTick','startCar','writeCarLiftAngle','writeCarLift','carDriveReady','keepCarPoseAlive','carHeightTick','carSteeringTick','carTick','legSweepTick','wheelWrapTick','parkOnLinkLoss','safetyTick','probeBus','applyDrive','integerArg'])+routes+function('setupRoutes')
+funcs='\n'.join(function(n) for n in ['responds','allOff','disarm','disarmBecause','writeLegAngle','prepareLegPose','writeCrawlPose','startCrawl','crawlTick','startCar','writeCarLiftAngle','writeCarLift','carDriveReady','keepCarPoseAlive','carHeightTick','carSteeringTick','carTick','legSweepTick','wheelWrapTick','parkOnLinkLoss','stopForIrObstacle','safetyTick','probeBus','applyDrive','integerArg'])+routes+function('setupRoutes')
 funcs=funcs.replace('String(esp_random(),HEX)','std::to_string(esp_random())')
 work=root/'work'
 work.mkdir(exist_ok=True)
