@@ -75,6 +75,7 @@ details{margin-top:10px;color:var(--muted)}summary{cursor:pointer}
 </div>
 <div class="drive-inputs">
 <p id="irStatus">IR GPIO readings unavailable</p>
+<p>Rear IR sensor: not installed</p>
 <div id="steeringRow">
 <p><label for="steering">Steering angle · <strong id="steeringText">Centered</strong></label></p>
 <div class="steer-row"><input id="steering" type="range" min="-15" max="15" step="1" value="0" disabled>
