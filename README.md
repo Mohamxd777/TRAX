@@ -35,7 +35,89 @@ Every subsystem is engineered around deterministic fail-safe behavior:
 
 ---
 
+## Start here
+
+TRAX runs on the robot itself. The ESP32-CAM serves the controller and Servo Setup pages, generates motor commands, and captures camera frames. Your browser sends commands over Wi-Fi and runs the landmark detector. The optional gateway lets a remote browser reach the robot through a computer or phone that can already reach it over the local network.
+
+### Choose your starting point
+
+| If you need to… | Start with… |
+| --- | --- |
+| Operate a robot that already has firmware | [Connect and verify](#connect-and-verify), then [choose a drive mode](#choose-a-drive-mode). |
+| Set up a new ESP32-CAM or rebuild the firmware | [Prepare a fresh checkout](#prepare-a-fresh-checkout), then [Build, Flash & Remote Gateway](#-build-flash--remote-gateway). |
+| Diagnose or calibrate a servo | [Channel map](#2-chassis-geometry-bus-pinout--pca9685-channel-map), [Servo Setup](#servo-setup-calibrate), and [Troubleshooting](#troubleshooting). |
+| Change the software | [Software map](#software-map), then the [file-by-file reference](#-file-by-file-deep-dive) and [automated checks](#-automated-checks). |
+| Operate remotely | Verify the local controller first, then use the [Windows](#2-remote-controller--windows) or [Android](#3-remote-controller--android-phone-hotspot-termux) gateway launcher. |
+
+### Prepare a fresh checkout
+
+1. Clone the repository and switch to the branch your team is working on.
+
+   ```bash
+   git clone https://github.com/Mohamxd777/TRAX.git
+   cd TRAX
+   ```
+
+2. Install Arduino IDE, the ESP32 board package version `3.3.3`, and **Adafruit PWM Servo Driver Library** through Library Manager. Select **AI Thinker ESP32-CAM** and the **Default** partition scheme.
+3. Copy `outputs/TRAX_HTTP_Starter/Secrets.example.h` to `outputs/TRAX_HTTP_Starter/Secrets.h`. Set the Wi-Fi network name, Wi-Fi password, and OTA password in that local copy. Confirm Git ignores it with `git check-ignore outputs/TRAX_HTTP_Starter/Secrets.h`.
+4. Build the main sketch. On Windows, run `./outputs/Build.ps1` from the repository root to compile and check the actual OTA slot size. The script expects the default per-user Arduino IDE installation. If your installation differs, compile the sketch in the IDE and check the application binary against the `1,310,720`-byte slot.
+5. For a fresh board, use the USB programmer or USB-to-serial adapter for your ESP32-CAM. Put the board into serial download mode as required by that adapter, select its serial port in Arduino IDE, and upload the main sketch. Return the board to normal boot mode and reset it. For later updates, use the Arduino IDE network port when it advertises `TRAX`, with the OTA password from `Secrets.h`. The first serial upload establishes the partition layout used by OTA.
+
+### Connect and verify
+
+1. Keep the chassis supported and clear of obstructions while bringing up the electronics. Use the [channel map](#2-chassis-geometry-bus-pinout--pca9685-channel-map) to check actuator connections and confirm that ESP32-CAM and PCA9685 share a ground. Disconnect servo power before moving connectors or fitting horns.
+2. Open the serial monitor at **115200 baud**. Look for `WiFi DHCP address acquired` followed by `HTTP listening`. The second line contains the robot's IPv4 address.
+3. On a device that can reach the robot over the same local network, open `http://TRAX.local/` or enter the IPv4 address from serial. The IP is useful when the network does not resolve the local hostname.
+4. Open `/api/status` on that same address. Before arming, expect `httpListening: true`, `armed: false`, and `pca: true` with the PWM board connected. Check `cameraReady` for video and `headingReady` for Crawl heading hold. Keep the chassis still while the IMU calibrates.
+5. Return to the dashboard and use **Show camera** to verify a live view. You can check the camera without arming the robot.
+
+### Choose a drive mode
+
+| Mode | What it moves | What to expect |
+| --- | --- | --- |
+| **Crawl** | Leg rotation and lift servos | Choose a gait, confirm leg clearance, and arm. Releasing direction lets the gait plant the feet and center its rotators. |
+| **Car** | Leg servos for stance and steering, plus wheel servos for motion | Confirm clearance and arm, then wait for the Car pose to finish before driving. Adjust ride height while stationary. |
+| **Wheels only** | Continuous-rotation wheel servos | Uses the wheel calibration profile or compiled defaults. Releasing direction stops and disarms this mode. |
+| **Servo Setup** | Selected joint, wheel, or test group | Supports calibration and diagnostics in an exclusive session while normal driving is disarmed. Save the relevant profile to persist it on the board. |
+
+Use **STOP** to disarm and cancel a pose change. Start with a short command at low speed in a clear area and confirm the robot responds in the expected direction. The browser renews the control lease while needed. The firmware disarms if renewal stops.
+
+## Software map
+
+Header files under `outputs/TRAX_HTTP_Starter/` are included in the main Arduino sketch. The browser code lives in those headers as embedded assets, so the firmware build also packages the controller, calibration page, and vision code. The gateway runs as a separate Node.js process and reads the dashboard and camera client from the checkout.
+
+| Feature | Follow the code | State to inspect | Automated check |
+| --- | --- | --- | --- |
+| Boot and reconnection | `setup()` → `networkTick()` in `TRAX_HTTP_Starter.ino` → HTTP, OTA, camera and Car socket startup | `ip`, `httpListening`, `uptimeMs`, serial Wi-Fi messages | `test_network.py` |
+| Drive and fail-safe | `Dashboard.h` → `/api/arm` and `/api/drive` → mode handlers → PCA9685. `motorSafety` calls `safetyTick()` independently of browser requests. | `armed`, `mode`, `throttle`, `steer`, `lastCarStop*` | `test_dashboard.cjs`, `test_safety.py` |
+| Crawl and heading hold | `crawlTick()` → `CrawlGait.h` for joint angles and `CrawlHeading.h` for optional MPU6050 correction | `crawlGait`, `crawlSettling`, `headingReady`, `headingActive` | `test_dashboard.cjs`, `test_safety.py` |
+| Car transitions and stance | Dashboard → `CarPoseLink.h` keepalive or HTTP fallback → `carTick()` → leg pose, steering, and height handlers | `poseChanging`, `carPoseStep`, `carReady`, `carPoseLink` | `test_dashboard.cjs`, `test_safety.py` |
+| Servo calibration | `CalibrationPage.h` → `CalibrationRoutes.h` → PCA9685 readback in `CalibrationAudit.h` → saved settings in `WheelCalibration.h` | `/api/cal/diagnostics` and the saved wheel or Car profile | `test_calibration_page.cjs`, `test_safety.py` |
+| Video and landmarks | `CameraFeed.h` → JPEG → `CameraPage.h` browser client → worker using `FloorDetectorVendor.h` → marker overlay | `cameraReady`, `cameraInitError`, `cameraServerError`, preview freshness | `test_camera.cjs` |
+| Remote access | Windows or Android launcher → ngrok → `gateway.mjs` → local robot HTTP, camera, or Car socket | Gateway sign-in, robot local IP, launcher output | `test-gateway.mjs` |
+
+The firmware keeps arming leases and active motion state in RAM. It stores saved wheel and Car calibration profiles in the ESP32's nonvolatile storage. The dashboard stores Crawl trim in the operator's browser. The gateway keeps login sessions in its own process, so restarting it requires operators to sign in again.
+
+## Troubleshooting
+
+| Symptom | Where to look |
+| --- | --- |
+| The dashboard cannot be reached | Check serial for DHCP and `HTTP listening`, then try the current IPv4 address. Check that the client can reach other devices on the local network. A reconnect or a hotspot restart can change the address. |
+| Dashboard loads but arming fails | Check `pca` in `/api/status`. Verify the PCA9685 power, shared ground, SDA on GPIO 13 and SCL on GPIO 14. End any active calibration and satisfy the selected mode's arming requirements. |
+| Car stops or drops out of its pose | Check `lastCarStop*`, `carPoseLink`, and Wi-Fi signal (`rssi`). Keep the controller visible while operating. A lost heartbeat, hidden tab, or network change can disarm the robot. |
+| Heading hold stays unavailable | Check `mpu` and `headingReady`. Verify the optional MPU6050 connection and leave TRAX still while disarmed so it can collect stationary samples. |
+| Video is unavailable but control works | Check `cameraInitError` and `cameraServerError`. On the local network, try `http://<TRAX-IP>:81/frame.jpg` to distinguish camera service availability from a dashboard preview issue. |
+| A wheel reverses unexpectedly or stays off | Confirm channel and corner against the hardware map. Inspect the active wheel or Car pulse profile and use the supported-chassis Servo Setup workflow. The measured default Car profile has a rear-right reverse pulse of `0`, which turns that channel off. |
+| Gateway shows sign-in but cannot reach TRAX | From the gateway host, try the robot's current local `/api/status`. Restart the launcher with the new address if the robot received a different IP. |
+| Build fails on `Secrets.h` or image size | Check that the local header is beside the main sketch. For an image size failure, verify the board and Default partition selection and use the size reported by `Build.ps1`. |
+
+---
+
 ## 🗂️ Table of Contents
+
+- [Start here](#start-here)
+- [Software map](#software-map)
+- [Troubleshooting](#troubleshooting)
 
 1. [System Architecture](#️-system-architecture)
    - [High-Level Topology](#1-high-level-topology)
@@ -69,7 +151,7 @@ Every subsystem is engineered around deterministic fail-safe behavior:
 
 ### 1. High-Level Topology
 
-TRAX can be operated directly over local Wi-Fi (`http://<TRAX-IP>/` or `http://TRAX.local/`) or remotely over the internet through the authenticated HTTPS gateway. On the ESP32-CAM, control, camera, and Car-pose keepalive traffic are separated onto three ports so video latency never starves motion safety deadlines.
+TRAX can be operated directly over local Wi-Fi (`http://<TRAX-IP>/` or `http://TRAX.local/`) or remotely over the internet through the authenticated HTTPS gateway. On the ESP32-CAM, control, camera, and Car-pose keepalive traffic use three services. The browser prioritizes control requests over video, and the watchdog runs in a separate task.
 
 ```mermaid
 flowchart TD
@@ -181,7 +263,7 @@ flowchart TD
 ### 4. Concurrency, Watchdog & Memory Model
 
 - **Recursive Mutex Serialization (`motorMutex` / `MotorLock`):** Every actuator write, I²C probe, state transition, and `safetyTick()` acquires a FreeRTOS recursive mutex (`xSemaphoreCreateRecursiveMutex`), preventing race conditions between `loop()` HTTP handlers, the WebSocket `/car-pose` task, and the watchdog task.
-- **Independent FreeRTOS Watchdog (`motorSafety`):** Runs at priority `3` (`3072`-byte stack) calling `safetyTick()` every `10 ms`. Even if a slow Wi-Fi client blocks `server.handleClient()`, expired leases (`600 ms`), calibration timers, or dropped links still disarm all 16 channels within `10 ms`.
+- **Independent FreeRTOS Watchdog (`motorSafety`):** Runs at priority `3` (`3072`-byte stack) with a `10 ms` delay between calls to `safetyTick()`. It checks expired leases (`600 ms`), calibration timers, and connection state independently of HTTP handling. Disarming clears firmware control state and attempts to switch all 16 PWM channels off over I²C. A failed I²C write can prevent the firmware from confirming that the physical outputs switched off.
 - **Single-Transaction Hardware Kill (`allOff()`):** Writes `0x00, 0x00, 0x00, 0x10` to PCA9685 register `0xFA` (`ALL_LED_ON_L`..`ALL_LED_OFF_H`), setting the `FULL_OFF` bit on all 16 channels in a single I²C transaction.
 - **Wi-Fi Power Save Disabled:** `WiFi.setSleep(false)` keeps the radio awake so `150 ms` browser heartbeats meet the `600 ms` control deadline reliably.
 - **Flash & RAM Discipline:** All HTML, CSS, JS, Web Worker, and `js-aruco2` assets live in `PROGMEM`. Camera capture uses `fb_count = 1` in PSRAM (with automatic fallback to DRAM + `QQVGA` `160×120`). `outputs/Build.ps1` strictly validates the compiled binary against the real `1,310,720`-byte (`0x140000`) `default.csv` OTA partition.
