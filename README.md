@@ -74,11 +74,12 @@ The upstream project’s [AGPL-3.0 license](LICENSES/CyberCrawlerMPY-AGPL-3.0.tx
 
 ## Underside IR sensors
 
-The controller displays the left and right digital IR readings. Confirm each module's digital output pin and active level on the car before enabling it. This build accepts GPIO 2, 12, or 15. These pins affect boot, so verify the wiring permits normal startup and that the output signal is 3.3 V compatible.
+The controller displays front, left, and back digital IR readings. These readings leave steering and motor control manual.
 
-In your local `Secrets.h`, define `TRAX_IR_LEFT_PIN` and `TRAX_IR_RIGHT_PIN` with the verified ESP32 GPIO numbers. Use `-1` or omit a definition for an unused input. The default is active-low. Set `#define TRAX_IR_ACTIVE_LOW false` for active-high modules.
-
-With the car disarmed, move a target under each sensor and check that the corresponding dashboard reading changes. The status API reports `irLeft` and `irRight` as booleans, or `null` for an unconfigured input. These readings leave steering and motor control manual.
+1. Switch off all power. Trace each module's digital OUT wire to the controller and record which GPIO it reaches. Confirm each output is 3.3 V compatible before powering the car. This build accepts GPIO 2, 12, and 15. They affect boot, so confirm the existing wiring permits normal startup.
+2. In your local `Secrets.h`, define `TRAX_IR_FRONT_PIN`, `TRAX_IR_LEFT_PIN`, and `TRAX_IR_BACK_PIN` with the verified GPIO numbers. Omit any unknown input or set it to `-1`. The default is active-low. Set `#define TRAX_IR_ACTIVE_LOW false` if the modules are active-high.
+3. With power off, support the car so its wheels and legs have clearance. If the actuators have a separately switched supply, leave that supply off. Flash the firmware, power the controller, and keep it disarmed.
+4. Slide a piece of matte paper under one sensor at a time at the normal floor distance. Check that only the corresponding dashboard reading changes and that it returns when you remove the paper. Repeat with light and dark surfaces to see what each sensor detects. The status API reports `irFront`, `irLeft`, and `irBack` as booleans or `null` for unconfigured inputs.
 
 ## Camera and fourth-floor landmarks
 

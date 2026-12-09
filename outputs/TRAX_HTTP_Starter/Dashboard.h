@@ -181,7 +181,7 @@ function render(r){
   $('ip').textContent='IP '+r.ip;$('pca').textContent='PCA9685 '+(r.pca?'ready':'missing');
   $('mpu').textContent='MPU6050 '+(r.mpu?'responding':'missing');
   const irLabel=value=>value===true?'detected':value===false?'clear':'unconfigured';
-  $('irStatus').textContent=`Underside IR · Left ${irLabel(r.irLeft)} · Right ${irLabel(r.irRight)}`;
+  $('irStatus').textContent=`Underside IR · Front ${irLabel(r.irFront)} · Left ${irLabel(r.irLeft)} · Back ${irLabel(r.irBack)}`;
   const cameraError=r.cameraInitError||r.cameraServerError;
   $('cameraCheck').textContent=r.cameraReady?'Camera ready':cameraError?
     `Camera ${r.cameraInitError?'sensor':'server'} error ${cameraError.toString(16).toUpperCase()}`:'Camera unavailable';
