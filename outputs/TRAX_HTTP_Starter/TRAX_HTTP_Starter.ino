@@ -22,7 +22,9 @@
 #include "CalibrationPage.h"
 #include "RobotSensors.h"
 
-constexpr uint32_t COMMAND_TIMEOUT_MS = 600;
+// Allow short browser/camera scheduling stalls without pausing the drive link.
+// The watchdog still stops motion when no command arrives for two seconds.
+constexpr uint32_t COMMAND_TIMEOUT_MS = 2000;
 constexpr uint32_t CRAWL_UPDATE_MS=30;
 constexpr int CRAWL_SETTLE_STEP_DEG=9;
 constexpr uint32_t CAR_CENTER_STEP_MS=240;
