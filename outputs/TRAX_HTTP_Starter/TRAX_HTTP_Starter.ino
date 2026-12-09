@@ -52,6 +52,7 @@ bool carArmed=false,carReady=false;
 bool poseChanging=false,carHeightChanging=false;
 bool carTestedPulses=false;
 const char* lastCarStop="none";
+bool irPaused=false;
 uint8_t lastCarStoppedJoint=0,lastCarStoppedStep=0;
 uint8_t carPoseStep=0;
 uint8_t carCenterChannel=0;
@@ -92,6 +93,7 @@ bool allOff() {
 void disarm() {
   MotorLock lock;
   linkPaused=false;resumeToken="";
+  irPaused=false;
   armed=crawlArmed=crawlMoving=crawlParking=false; throttle=steer=0; lease=""; sequence=0;
   crawlStraightTrim=0;
   crawlHoldHeading=false;
@@ -360,14 +362,18 @@ void parkOnLinkLoss() {
   carSteeringOffset=0;
   if (carArmed && !poseChanging) applyDrive(0);
 }
-bool stopForIrObstacle() {
+bool pauseForIrObstacle() {
   if (!armed || !carArmed || (throttle==0 && steer==0)) return false;
   const char* reason=nullptr;
   if (throttle>0 && digitalRead(15)==LOW) reason="ir_front";
   else if (throttle<0 && digitalRead(2)==LOW) reason="ir_back";
   else if ((steer<0 || carSteeringOffset<0) && digitalRead(3)==LOW) reason="ir_left";
   if (!reason) return false;
-  disarmBecause(reason);
+  irPaused=true;
+  lastCarStop=reason;
+  throttle=steer=0;
+  carSteeringOffset=0;
+  applyDrive(0);
   return true;
 }
 void safetyTick() {
@@ -428,7 +434,7 @@ void safetyTick() {
   if (armed && updating) disarmBecause("ota_active");
   else if (armed && (WiFi.status()!=WL_CONNECTED || uint32_t(millis()-lastCommand)>=COMMAND_TIMEOUT_MS))
     parkOnLinkLoss();
-  if (stopForIrObstacle()) return;
+  if (pauseForIrObstacle()) return;
   if (armed && poseChanging) {
     carTick(millis());
   } else if (armed && crawlArmed) {
@@ -540,6 +546,7 @@ void reply() {
     ",\"calibrated\":"+String(wheelsCalibrated?"true":"false")+
     ",\"pca\":"+String(pcaReady?"true":"false")+
     ",\"mpu\":"+String(mpuPresent?"true":"false")+
+    ",\"irPaused\":"+String(irPaused?"true":"false")+
     ",\"irGpio2\":"+String(digitalRead(2))+
     ",\"irGpio15\":"+String(digitalRead(15))+
     ",\"irGpio3\":"+String(digitalRead(3))+
@@ -634,8 +641,12 @@ void setupRoutes() {
     else if ((heightCommand&&!carArmed)||(switchMode&&!(crawlArmed||carArmed))||
              (switchMode&&(carArmed==(targetMode=="car")))||
              (changeGait&&!switchMode&&!crawlArmed)) result=409;
-    else {
+    else if (irPaused && (t || s || heightCommand || switchMode || changeGait)) {
+      // A neutral command must arrive before accepting motion again.
+      sequence=n;lastCommand=millis();
+    } else {
     linkPaused=false;sequence=n;lastCommand=millis();
+    irPaused=false;
     if (switchMode) {
       if (carArmed && !applyDrive(0)) result=503;
       else {
@@ -675,7 +686,10 @@ void setupRoutes() {
         crawlStraightTrim=hasCrawlTrim?crawlTrim:s==0?(t<0?CRAWL_BACKWARD_TRIM:CRAWL_FORWARD_TRIM):0;
         crawlHoldHeading=t!=0&&s==0&&server.arg("heading")=="yes";
       }
-      if (!stopForIrObstacle() && !(crawlArmed?crawlTick(lastCommand):applyDrive(trim))) result=503;
+      if (!pauseForIrObstacle()) {
+        if (carArmed && (t || s) && strncmp(lastCarStop,"ir_",3)==0) lastCarStop="none";
+        if (!(crawlArmed?crawlTick(lastCommand):applyDrive(trim))) result=503;
+      }
     }
     } }
     if (result) {error(result,"Disarmed, stale command or PCA unavailable");return;} reply();

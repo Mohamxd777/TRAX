@@ -80,6 +80,7 @@ bool carArmed=false,carReady=false;
 bool poseChanging=false,carHeightChanging=false;
 bool carTestedPulses=false;
 const char* lastCarStop="none";
+bool irPaused=false;
 uint8_t lastCarStoppedJoint=0,lastCarStoppedStep=0;
 uint8_t carPoseStep=0;
 uint8_t carCenterChannel=0;
@@ -119,10 +120,12 @@ int main(){
  for(int pin : {15,2,3}) {
    armed=carArmed=true;throttle=pin==15?20:pin==2?-20:0;steer=pin==3?-20:0;
    irLevel[pin]=LOW;
-   assert(stopForIrObstacle()&&!armed&&throttle==0&&steer==0);
+   assert(pauseForIrObstacle()&&armed&&carArmed&&irPaused&&throttle==0&&steer==0);
    irLevel[pin]=1;
-   assert(!stopForIrObstacle()&&!armed);
+   assert(!pauseForIrObstacle()&&armed&&irPaused);
+   disarm();
  }
+ pwm.channels.clear();pwm.ticks.clear();
  armed=false;throttle=20;assert(!applyDrive(0));assert(pwm.channels.empty());
  armed=true;lease="old";lastCommand=100;now=699;safetyTick();assert(armed);
  now=700;safetyTick();assert(!armed&&lease.empty()&&throttle==0&&Wire.off>0);
@@ -824,7 +827,7 @@ import re
 routes=re.sub(r'String\((calAudit\.(?:channel|pulseUs|expectedOffTicks|startOn|startOff|mode1|mode2|prescale|secondPulseUs|secondExpectedOff|secondReadbackOff|sweepMinReachedUs|sweepMaxReachedUs|sweepTravelMs|wrapSteps|wrapPulseUs))\)',r'std::to_string(\1)',routes)
 for name in ['channel','duration','lowDeg','highDeg','sessionAge','currentOn','currentOff','liveMode1','liveMode2','CAL_PULSE_MS','carPulses.forward[i]','carPulses.backward[i]']:
     routes=routes.replace('String('+name+')','std::to_string('+name+')')
-funcs='\n'.join(function(n) for n in ['responds','allOff','disarm','disarmBecause','writeLegAngle','prepareLegPose','writeCrawlPose','startCrawl','crawlTick','startCar','writeCarLiftAngle','writeCarLift','carDriveReady','keepCarPoseAlive','carHeightTick','carSteeringTick','carTick','legSweepTick','wheelWrapTick','parkOnLinkLoss','stopForIrObstacle','safetyTick','probeBus','applyDrive','integerArg'])+routes+function('setupRoutes')
+funcs='\n'.join(function(n) for n in ['responds','allOff','disarm','disarmBecause','writeLegAngle','prepareLegPose','writeCrawlPose','startCrawl','crawlTick','startCar','writeCarLiftAngle','writeCarLift','carDriveReady','keepCarPoseAlive','carHeightTick','carSteeringTick','carTick','legSweepTick','wheelWrapTick','parkOnLinkLoss','pauseForIrObstacle','safetyTick','probeBus','applyDrive','integerArg'])+routes+function('setupRoutes')
 funcs=funcs.replace('String(esp_random(),HEX)','std::to_string(esp_random())')
 work=root/'work'
 work.mkdir(exist_ok=True)

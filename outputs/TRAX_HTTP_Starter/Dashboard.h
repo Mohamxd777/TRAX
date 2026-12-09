@@ -183,7 +183,12 @@ function render(r){
   const irLevel=value=>value===0?'LOW':value===1?'HIGH':'unavailable';
   $('irStatus').textContent=`IR GPIO 2: ${irLevel(r.irGpio2)} | GPIO 15: ${irLevel(r.irGpio15)} | GPIO 3: ${irLevel(r.irGpio3)}`;
   const irStop={ir_front:'Front',ir_left:'Left',ir_back:'Back'}[r.lastCarStop];
-  if(irStop)$('irStatus').textContent+=' | Stopped by '+irStop+' IR';
+  if(irStop)$('irStatus').textContent+=' | Paused by '+irStop+' IR';
+  if(r.irPaused){
+    held=null;pendingPose=null;carIdleAxle=0;
+    resetSteering();
+    closeCarPoseLink();
+  }
   const cameraError=r.cameraInitError||r.cameraServerError;
   $('cameraCheck').textContent=r.cameraReady?'Camera ready':cameraError?
     `Camera ${r.cameraInitError?'sensor':'server'} error ${cameraError.toString(16).toUpperCase()}`:'Camera unavailable';
@@ -248,7 +253,7 @@ async function motion(){
   const carPoseHeartbeat=car&&status?.poseChanging&&!d&&!pose;
   const carIdleHeartbeat=car&&status?.carReady&&!status.throttle&&!status.steer&&
     !d&&!pose&&Number($('steering').value)===carIdleAxle;
-  if((carPoseHeartbeat||carIdleHeartbeat)&&sendCarPoseHeartbeat())return;
+  if(!status?.irPaused&&(carPoseHeartbeat||carIdleHeartbeat)&&sendCarPoseHeartbeat())return;
   busy=true;
   // The motor watchdog runs independently of the browser's reply timeout.
   const timeout=d?550:1200;
