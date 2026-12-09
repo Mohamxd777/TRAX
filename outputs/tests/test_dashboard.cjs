@@ -163,7 +163,7 @@ const flush=()=>new Promise(r=>setImmediate(r));
  assert.equal(recovery[1].opt.body.get('t'),'0');assert.equal(recovery[1].opt.body.get('s'),'0');
  assert.equal(vm.runInContext('armed && held===null',context),true);
  assert(calls.slice(droppedStart).every(c=>c.path!=='/api/stop'));
- fail=true;await vm.runInContext('motion()',context);assert.equal(el('connection').textContent,'Connection delayed · controls paused');assert(dirs.every(d=>d.disabled));assert.equal(timeouts.at(-2),900,'idle/pose heartbeat uses tolerant timeout');
+ fail=true;await vm.runInContext('motion()',context);assert.equal(el('connection').textContent,'Connection delayed · retrying');assert(dirs.some(d=>!d.disabled),'transient delay must not lock controls');assert.equal(timeouts.at(-2),900,'idle/pose heartbeat uses tolerant timeout');
  await vm.runInContext('poll()',context);assert.notEqual(el('connection').textContent,'Disconnected');
  await vm.runInContext('poll()',context);await vm.runInContext('poll()',context);assert.equal(el('connection').textContent,'Disconnected');
  fail=false;state={...state,armed:false,lease:''};latency=700;await vm.runInContext('poll()',context);assert.equal(el('connection').textContent,'Connected · disarmed');assert.equal(el('message').textContent,'');latency=0;
