@@ -80,7 +80,7 @@ TRAX runs on the robot itself. The ESP32-CAM serves the controller and Servo Set
 | **Wheels only** | Continuous-rotation wheel servos | Uses the wheel calibration profile or compiled defaults. Releasing direction stops and disarms this mode. |
 | **Servo Setup** | Selected joint, wheel, or test group | Supports calibration and diagnostics in an exclusive session while normal driving is disarmed. Save the relevant profile to persist it on the board. |
 
-Use **STOP** to disarm and cancel a pose change. Start with a short command at low speed in a clear area and confirm the robot responds in the expected direction. The browser renews the control lease while needed. The firmware disarms if renewal stops.
+Use **STOP** to disarm and cancel a pose change. Start with a short command at low speed in a clear area and confirm the robot responds in the expected direction. The browser renews the control lease while needed. If renewal stops, v90 parks Crawl and Car and disarms Wheels-only mode.
 
 ## Software map
 
@@ -97,6 +97,70 @@ Header files under `outputs/TRAX_HTTP_Starter/` are included in the main Arduino
 | Remote access | Windows or Android launcher → ngrok → `gateway.mjs` → local robot HTTP, camera, or Car socket | Gateway sign-in, robot local IP, launcher output | `test-gateway.mjs` |
 
 The firmware keeps arming leases and active motion state in RAM. It stores saved wheel and Car calibration profiles in the ESP32's nonvolatile storage. The dashboard stores Crawl trim in the operator's browser. The gateway keeps login sessions in its own process, so restarting it requires operators to sign in again.
+
+## Team study guide
+
+Use this section to prepare the TRAX presentation or take over another team member’s work. The [software map](#software-map) shows how the subsystems connect. Each study path below gives an order for reading the code, the behavior to explain, and a short demonstration.
+
+| Student | Main responsibility | Study path |
+| --- | --- | --- |
+| Omar Hossam | Embedded firmware and system integration | [Boot, motion control, lane assist, and deployment](#omar-hossam--embedded-firmware-and-system-integration) |
+| Mohamed Ahmed Ezzat ElSayed | Browser dashboard, camera, and communications | [Dashboard events, control traffic, camera, and gateway](#mohamed-ahmed-ezzat-elsayed--dashboard-camera-and-communications) |
+| Julie Emad | Hardware, wiring, calibration, and bench testing | [Channel map, electrical bring-up, calibration, and sensor tests](#julie-emad--hardware-calibration-and-bench-testing) |
+
+### Omar Hossam — embedded firmware and system integration
+
+**What to present.** Explain how the ESP32-CAM turns a browser command into motion, how it handles a lost control link, and how it applies lane assist while the operator drives.
+
+1. **Start at boot.** Read `setup()`, `loop()`, `probeBus()`, and `networkTick()` in [TRAX_HTTP_Starter.ino](outputs/TRAX_HTTP_Starter/TRAX_HTTP_Starter.ino). Follow the order from initialization of serial and the motor mutex through I²C, saved calibration, the motor safety task, camera setup, Wi-Fi, and network service binding. Explain what the board does if the PCA9685 is missing or the network address changes.
+2. **Trace a command from the HTTP route to the servos.** Start with `/api/arm`. The handler checks clearance for Crawl or Car, available PWM hardware, and whether a session already owns the robot. The successful response supplies a lease. Follow `/api/drive` through the lease, sequence, and recovery checks. Compare `crawlTick()` for gait updates with `carTick()`, `carSteeringTick()`, and `applyDrive()` for pose, axle angle, and wheel pulses.
+3. **Explain the two types of stop.** In v90, `safetyTick()` can call `parkOnLinkLoss()` to clear drive commands after a dropped link or an expired 600 ms command lease. Recovery requires a neutral command before motion resumes. Explicit STOP invalidates the active lease and attempts to switch the PWM outputs off. OTA start disarms before the update proceeds. The safety task checks for these conditions independently of normal HTTP processing. Explain that continued communication, firmware control state, and successful hardware output are separate things to verify.
+4. **Walk through the motion modules.** Read [CrawlGait.h](outputs/TRAX_HTTP_Starter/CrawlGait.h) to see how phase, stride, and lift determine joint positions. Then read [CrawlHeading.h](outputs/TRAX_HTTP_Starter/CrawlHeading.h) for stationary MPU6050 calibration and bounded yaw correction. In Car mode, explain why the firmware completes its pose change before enabling wheel drive, and why neutral steering is needed before a pivot.
+5. **Show the lane-assist decision.** Read `carLaneAssist()` and `pauseForIrObstacle()`. During forward motion in a ready Car stance, Left LOW commands 8° right and Right LOW commands 8° left. A single side detection changes the axle target while the operator supplies throttle. A front detection or simultaneous side detections pause wheel motion. With the sensors clear, the firmware returns to the operator’s steering target.
+6. **Explain deployment and verification.** The [build script](outputs/Build.ps1) selects the AI Thinker ESP32-CAM with the Default partition and checks the actual OTA slot size. After flashing, check `version`, `armed`, `pca`, and `carLaneAssist` in `/api/status`. Use [test_safety.py](outputs/tests/test_safety.py) for command expiry, motion behavior, obstacle handling, and calibration isolation. Use [test_network.py](outputs/tests/test_network.py) for reconnect and service binding behavior.
+
+**Practice demo.** With the chassis supported, show that boot starts disarmed. Explain the response to ARM, show the selected mode in `/api/status`, then use STOP and point out how the state clears. Use the already captured lane-assist telemetry to explain the signed correction. The live test confirmed both requested steering directions. It did not measure physical wheel angles.
+
+**Questions to prepare.** What stops an old browser command from moving the robot? What is the difference between parking and disarming? How do the IR rules interact with an already requested steering angle?
+
+### Mohamed Ahmed Ezzat ElSayed — dashboard, camera, and communications
+
+**What to present.** Explain how a dashboard action reaches TRAX, how the UI stays synchronized with the firmware, and how video and marker detection run alongside driving.
+
+1. **Begin with the controls.** Read [Dashboard.h](outputs/TRAX_HTTP_Starter/Dashboard.h). Identify the drive mode, clearance checkbox, arm controls, direction buttons, camera toggle, connection status, and IR readout. Follow how `updateControls()` enables controls based on mode, connection, and robot status. Explain the difference between selecting Crawl and holding a direction after arming.
+2. **Trace a button press into the request.** Follow the ARM handler into `request()`, and the motion loop into `/api/drive`. Identify the lease and sequence fields the browser sends, and the status fields rendered in the response. Explain how a missed reply can lead to a neutral recovery request, and how browser events such as hiding the tab or leaving the page can send a stop. Inspect the Car pose keepalive in [CarPoseLink.h](outputs/TRAX_HTTP_Starter/CarPoseLink.h) alongside the dashboard’s WebSocket and HTTP fallback.
+3. **Trace the video path.** [CameraFeed.h](outputs/TRAX_HTTP_Starter/CameraFeed.h) initializes the camera and serves the JPEG endpoint. On current `main`, [CameraPage.h](outputs/TRAX_HTTP_Starter/CameraPage.h) fetches `/frame.jpg` from port 81 locally and uses a same-origin URL through the gateway. Follow the camera button, frame request, JPEG decode, canvas update, and stale-frame indicator. Explain how the local dashboard gives control traffic priority over camera requests.
+4. **Explain the landmark worker.** The browser sends frames to the worker in [CameraPage.h](outputs/TRAX_HTTP_Starter/CameraPage.h). [FloorDetectorVendor.h](outputs/TRAX_HTTP_Starter/FloorDetectorVendor.h) supplies the bundled ArUco detector. Know the printed marker IDs and names: 104 Entrance, 147 Hallway, and 218 Turn. Explain which processing happens in the browser and which work the ESP32 does.
+5. **Describe local and remote communications.** Direct control uses the robot’s HTTP service, with separate camera and Car pose ports. The optional [gateway](gateway/gateway.mjs) presents the controller through an authenticated HTTPS session and forwards approved requests to the robot. Review the [Windows](gateway/Start.ps1) and [Android](gateway/start-phone.sh) launchers and explain why the host must be able to reach TRAX on the local network.
+6. **Prepare to distinguish failures.** If the page loads and `cameraReady` is true, check the direct JPEG endpoint before diagnosing browser preview. Review [test_dashboard.cjs](outputs/tests/test_dashboard.cjs), [test_camera.cjs](outputs/tests/test_camera.cjs), and [test-gateway.mjs](gateway/test-gateway.mjs) for the mocked browser, worker, and proxy cases.
+
+**Practice demo.** Open the local dashboard while TRAX is disarmed, show the camera reaching **Live**, and show the IR status changing when a target is held at a single sensor. Explain how the lane-assist text follows the firmware field `carLaneAssist` and why an idle robot can show an IR detection with no active steering correction.
+
+**Questions to prepare.** How does a camera failure differ from a dashboard connection failure? Why do the wheels need their own control watchdog even when the browser sends STOP? What changes in camera routing when the gateway is used?
+
+### Julie Emad — hardware, calibration, and bench testing
+
+**What to present.** Explain how the ESP32-CAM, servo driver, actuators, and sensors are wired, then show how to verify the physical robot before asking it to move.
+
+1. **Know the full actuator map.** The PCA9685 runs 50 Hz PWM at I²C address `0x40`. It uses SDA on GPIO 13 and SCL on GPIO 14. For each corner, know its yaw, lift, and wheel channels. Back Left uses CH0/CH4/CH8, Front Left CH1/CH5/CH9, Front Right CH2/CH6/CH10, and Back Right CH3/CH7/CH11. Point to each channel in the [hardware map](#2-chassis-geometry-bus-pinout--pca9685-channel-map) and explain which movement it controls.
+2. **Check electrical and mechanical bring-up.** With power off, inspect connectors, shared ground, servo power, signal wires, horn fit, and mechanical clearance. Support the chassis with the wheels clear before bench tests. Confirm that the camera uses its own bus and that the optional MPU6050 shares the motor I²C bus. When powered, check PCA and MPU status before diagnosing a missing or reversed actuator.
+3. **Differentiate wheel and leg calibration.** Positional leg servos move to a requested joint angle. Continuous-rotation wheel servos use pulse width and direction. In Servo Setup, identify the channel first, then test one movement and observe its physical response. Compare the individual wheel profile with the separate Car pulse profile. Trace saved settings into [WheelCalibration.h](outputs/TRAX_HTTP_Starter/WheelCalibration.h) and the compiled fallback values into [Calibration.h](outputs/TRAX_HTTP_Starter/Calibration.h).
+4. **Connect visual observation with readback.** [CalibrationRoutes.h](outputs/TRAX_HTTP_Starter/CalibrationRoutes.h) runs the session and test routes. [CalibrationAudit.h](outputs/TRAX_HTTP_Starter/CalibrationAudit.h) reads the PCA9685 registers. A matching readback verifies the requested register value. Check wheel direction, actual travel, and mechanical clearance by observing the hardware. Review [wheel-test-results.md](outputs/wheel-test-results.md) for measured pulse behavior, and [SG90_WiFi_Test.ino](outputs/SG90_WiFi_Test/SG90_WiFi_Test.ino) for the standalone wheel test.
+5. **Verify the IR sensors one at a time.** With TRAX disarmed and the sensors facing open space, confirm that all three are HIGH when clear. Hold a target at one sensor with the others clear. Front is GPIO 15, Left is GPIO 3, and the replacement Right is GPIO 2. A detection is LOW. Remove the target and verify that the reading returns HIGH. If several inputs change together, repeat with each sensor isolated and report the observations before diagnosing a fault.
+6. **Understand what the live test established.** The controlled run saw each installed input go LOW in 15 of 15 isolated samples. A final follow-up showed all three HIGH. During forward Car operation, live telemetry reported the expected signed correction in both directions. The rear sensor is physically absent and the dashboard omits its row. Physical axle angles were outside the measurement.
+
+**Practice demo.** Identify one corner’s three channels on the hardware, show one supported single-channel test in Servo Setup, then test the replacement Right sensor from the dashboard while disarmed. Be ready to point out the difference between an electrical reading, a register readback, and an observed mechanical response.
+
+**Questions to prepare.** What do you check first if a wheel moves in the wrong direction? How do you distinguish a missing PCA9685 from a bad servo? Why do you establish an all-clear IR baseline before testing an individual sensor?
+
+### Joint walkthrough
+
+Use one run to show how the responsibilities fit together.
+
+1. **Julie verifies the bench setup.** Confirm wiring and servo clearance, identify the front and side sensors, and show the all-clear IR baseline.
+2. **Mohamed opens the controller.** Show connection state and live video, then describe the exact command the browser sends when the operator selects and arms Car mode.
+3. **Omar follows the command in firmware.** Point to the route, lease handling, pose completion, and the steering decision. Explain why a side sensor alone only steers away while the operator is commanding forward motion.
+4. **Compare command and hardware evidence.** Present the captured `carLaneAssist` values of `-8` for Right and `+8` for Left, then distinguish commanded angle from observed wheel motion. Finish the demonstration with STOP and verify `armed: false`.
 
 ## Troubleshooting
 
@@ -117,6 +181,7 @@ The firmware keeps arming leases and active motion state in RAM. It stores saved
 
 - [Start here](#start-here)
 - [Software map](#software-map)
+- [Team study guide](#team-study-guide)
 - [Troubleshooting](#troubleshooting)
 
 1. [System Architecture](#️-system-architecture)
@@ -166,7 +231,7 @@ flowchart TD
         GW["Node.js Gateway (gateway/gateway.mjs) — 127.0.0.1:3080, scrypt Auth & Session Cookies"]
     end
 
-    subgraph ESP32["AI Thinker ESP32-CAM (TRAX_HTTP_Starter v84)"]
+    subgraph ESP32["AI Thinker ESP32-CAM (TRAX_HTTP_Starter v90)"]
         HTTP80["Port 80: TRAXWebServer — Control, Calibration & Assets"]
         HTTP81["Port 81: esp_http_server (CameraFeed.h) — /frame.jpg & /stream"]
         WS82["Port 82: esp_http_server (CarPoseLink.h) — /car-pose WebSocket"]
@@ -307,10 +372,18 @@ stateDiagram-v2
     CrawlTransition --> CrawlArmed: Reverse leg order FL, BL, BR, FR complete
 
     Calibrating --> Disarmed: /api/cal/finish, /api/stop, 180s idle, or 15m max
-    CrawlArmed --> Disarmed: /api/stop, /api/disarm, 600ms timeout, WiFi/PCA loss, OTA
-    CarPosing --> Disarmed: /api/stop, /api/disarm, 600ms timeout, WiFi/PCA loss, OTA
-    CarReady --> Disarmed: /api/stop, /api/disarm, 600ms timeout, WiFi/PCA loss, OTA
-    CarHeightChanging --> Disarmed: /api/stop, /api/disarm, 600ms timeout, WiFi/PCA loss, OTA
+    CrawlArmed --> CrawlLinkPaused: 600ms timeout or Wi-Fi loss
+    CrawlLinkPaused --> CrawlArmed: Neutral recovery command
+    CarPosing --> CarLinkPaused: 600ms timeout or Wi-Fi loss
+    CarReady --> CarLinkPaused: 600ms timeout or Wi-Fi loss
+    CarHeightChanging --> CarLinkPaused: 600ms timeout or Wi-Fi loss
+    CarLinkPaused --> CarReady: Neutral recovery after pose is ready
+    CrawlArmed --> Disarmed: STOP, PCA loss or OTA
+    CarPosing --> Disarmed: STOP, PCA loss or OTA
+    CarReady --> Disarmed: STOP, PCA loss or OTA
+    CarHeightChanging --> Disarmed: STOP, PCA loss or OTA
+    CarLinkPaused --> Disarmed: STOP, PCA loss or OTA
+    CrawlLinkPaused --> Disarmed: STOP, PCA loss or OTA
     WheelsArmed --> Disarmed: Release direction (/api/stop), 600ms timeout, WiFi/PCA loss, OTA
 ```
 
@@ -327,7 +400,7 @@ sequenceDiagram
 
     Operator->>HTTP: POST /api/arm (mode=car, ready=yes)
     HTTP->>PCA: prepareLegPose() -> verify prescale/MODE1 + allOff()
-    HTTP-->>Operator: 200 OK { lease: "<64-bit hex>", armed: true, poseChanging: true }
+    HTTP-->>Operator: 200 OK { lease: "<hex token>", armed: true, poseChanging: true }
 
     loop Every 150 ms while posing or idle in Car mode
         Operator->>WS: WS text frame "<lease>"
@@ -336,14 +409,16 @@ sequenceDiagram
     end
 
     loop Every 150 ms while holding a direction
-        Operator->>HTTP: POST /api/drive (lease, seq++, t, s, axle/crawlTrim/heading)
+        Operator->>HTTP: POST /api/drive (lease, resumeToken, seq++, t, s, axle/crawlTrim/heading)
         HTTP->>HTTP: Validate lease, monotonic seq > sequence, refresh lastCommand
         HTTP->>PCA: applyDrive() or crawlTick() -> pwm.setPWM()
         HTTP-->>Operator: 200 OK { status JSON }
     end
 
     Note over Safety,PCA: Independent 10 ms FreeRTOS watchdog checks millis() - lastCommand >= 600 ms
-    alt Lease expires, Wi-Fi drops, OTA starts, or POST /api/stop
+    alt Command timeout or Wi-Fi loss in Car or Crawl
+        Safety->>Safety: Park motion, issue resumeToken and require neutral recovery
+    else OTA start, STOP or Wheels-only link loss
         Safety->>PCA: allOff() (0xFA -> FULL_OFF all 16 channels)
         Safety->>Safety: Clear armed, lease, sequence, throttle, steer
     end
@@ -433,7 +508,7 @@ TRAX/
     ├── TRAX_HTTP_Starter/
     │   ├── .gitignore                               # (  1 line ) Ignores Secrets.h
     │   ├── Secrets.example.h                        # (  4 lines) Wi-Fi & OTA credential template for main firmware
-    │   ├── TRAX_HTTP_Starter.ino                    # (724 lines) Main ESP32-CAM firmware (v84): watchdog, modes, HTTP, OTA, bus
+    │   ├── TRAX_HTTP_Starter.ino                    # (724 lines) Main ESP32-CAM firmware (v90): watchdog, modes, HTTP, OTA, bus
     │   ├── Dashboard.h                              # (386 lines) Embedded main web controller UI & client state machine (/)
     │   ├── CrawlGait.h                              # (106 lines) Quadruped crawl gait generator (Single, Walk, Ripple, Trot)
     │   ├── CrawlHeading.h                           # (107 lines) MPU6050 I2C driver, static calibrator & yaw-hold PID controller
@@ -472,7 +547,7 @@ TRAX/
 ### Main Firmware (`outputs/TRAX_HTTP_Starter/`)
 
 #### 3. [`outputs/TRAX_HTTP_Starter/TRAX_HTTP_Starter.ino`](outputs/TRAX_HTTP_Starter/TRAX_HTTP_Starter.ino)
-**Lines:** `724` | **Role:** Entry point and core runtime for TRAX firmware **v84**.
+**Lines:** `724` | **Role:** Entry point and core runtime for TRAX firmware **v90**.
 - **Hardware & Bus Initialization (`setup()`, `probeBus()`):** Starts `Wire.begin(13, 14, 100000)` with a `10 ms` I²C timeout. Probes PCA9685 (`0x40`) every `3 s` — if lost, disarms (`pca_lost`); if newly found, sends `allOff()`, initializes `Adafruit_PWMServoDriver` at `50 Hz`, and confirms `allOff()`. Probes MPU6050 at `0x68` or `0x69` and initializes `crawlHeading` when disarmed.
 - **Safety & Watchdog (`safetyTick()`, `disarm()`, `disarmBecause()`):** Runs every `10 ms` inside the `motorSafety` FreeRTOS task (priority `3`) and also inside `loop()` and HTTP handlers. Enforces:
   - `COMMAND_TIMEOUT_MS = 600` for armed motion.
@@ -621,7 +696,7 @@ TRAX/
 
 #### 28. [`outputs/tests/test_safety.py`](outputs/tests/test_safety.py)
 **Lines:** `814` | **Role:** C++17 host-compiled firmware safety & kinematics verification.
-- Extracts real functions from `TRAX_HTTP_Starter.ino` and headers, compiles them with `g++ -std=c++17 -Wall -Wextra` for both `WHEELS_CALIBRATED = false` and `WHEELS_CALIBRATED = true` against hardware mocks, and asserts: `600 ms` command timeout, `uint32_t` `millis()` wraparound, Wi-Fi/OTA/PCA failure disarms, monotonic sequence rejection, Crawl gait & MPU6050 heading hold, Car pose/steering/pivot/ride-height sequences, calibration isolation/expiry/readback, and NVS persistence.
+- Extracts real functions from `TRAX_HTTP_Starter.ino` and headers, compiles them with `g++ -std=c++17 -Wall -Wextra` for both `WHEELS_CALIBRATED = false` and `WHEELS_CALIBRATED = true` against hardware mocks, and asserts: `600 ms` command timeout, `uint32_t` `millis()` wraparound, Wi-Fi recovery behavior and OTA/PCA failure disarms, monotonic sequence rejection, Crawl gait & MPU6050 heading hold, Car pose/steering/pivot/ride-height sequences, calibration isolation/expiry/readback, and NVS persistence.
 
 #### 29. [`outputs/tests/test_network.py`](outputs/tests/test_network.py)
 **Lines:** `60` | **Role:** C++17 host-compiled test for `networkTick()`.
